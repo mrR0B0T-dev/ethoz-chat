@@ -8,7 +8,6 @@
 @section('head')
     <meta name="csrf-token" content="{{ csrf_token() }}">
     <meta name="theme-color" content="#0A2A55">
-    <link rel="icon" type="image/svg+xml" href="../favicon.svg">
 @endsection
 
 @section('title', 'Pemantauan — Ethoz Chat')
@@ -18,9 +17,7 @@
     <header class="topbar">
         <div class="brand">
             <div class="dot">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                    <path d="M13 6.4l.9 2.1 2.1.9-2.1.9-.9 2.1-.9-2.1-2.1-.9 2.1-.9.9-2.1Z" fill="#0A2A55" />
-                </svg>
+                <img src="{{ asset('favicon.svg') }}" alt="Logo Ethoz" width="34" height="34">
             </div>
             <div>
                 <h1>Ethoz Chat</h1>
@@ -302,7 +299,7 @@
                 }
                 el.innerHTML = `<table>
                     <thead><tr>
-                      <th>Pertanyaan pertama</th><th>Pegawai</th><th>Pesan</th><th>Status</th><th>Terakhir</th>
+                      <th>Pertanyaan pertama</th><th>Pegawai</th><th>Pesan</th><th>Status</th><th>Terakhir (WIB)</th>
                     </tr></thead>
                     <tbody>${rows.map(c => `
                           <tr data-id="${c.id}">

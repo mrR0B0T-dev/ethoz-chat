@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Jobs\ExtractDocumentText;
 use App\Models\ChatbotKnowledge;
 use App\Services\DocumentTextExtractor;
+use App\Services\QueueRunner;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
 
@@ -19,7 +20,7 @@ class ChatbotDocumentController extends Controller
      * lama untuk ditunggu peramban. Yang dikembalikan adalah entri berstatus
      * "queued"; konsol admin memantau sisanya lewat endpoint status().
      */
-    public function store(Request $r)
+    public function store(Request $r, QueueRunner $queue)
     {
         $r->validate([
             'file' => [
@@ -70,6 +71,10 @@ class ChatbotDocumentController extends Controller
             $file->getClientOriginalName(),
         );
 
+        // Nyalakan pekerja antrean bila belum ada yang berjalan, supaya
+        // ekstraksi mulai tanpa perlu menjalankan `queue:work` secara manual.
+        $queue->ensure();
+
         // 202: diterima, hasilnya belum ada. Entri sudah terlihat di daftar
         // dengan statusnya, jadi admin tidak menunggu tanpa kabar.
         return response()->json($entry->refresh(), 202);
@@ -82,10 +87,19 @@ class ChatbotDocumentController extends Controller
      * Sengaja tanpa kolom `content`: daftar pengetahuan bisa berukuran
      * megabyte, sedangkan yang dibutuhkan pemantau hanya statusnya.
      */
-    public function status()
+    public function status(QueueRunner $queue)
     {
-        return ChatbotKnowledge::where('source', 'document')
-            ->latest()
-            ->get(['id', 'title', 'file_name', 'status', 'status_message', 'char_count']);
+        // Jaring pengaman: kalau ada yang antre tetapi tidak ada yang
+        // mengerjakan (mis. pekerja sebelumnya berhenti setelah antrean kosong,
+        // lalu ada unggahan baru), nyalakan lagi di sini. Konsol memanggil
+        // status secara berkala, jadi antrean tidak pernah tertinggal lama.
+        $queue->ensure();
+
+        return response()->json([
+            'documents' => ChatbotKnowledge::where('source', 'document')
+                ->latest()
+                ->get(['id', 'title', 'file_name', 'status', 'status_message', 'char_count']),
+            'queue' => $queue->health(),
+        ]);
     }
 }

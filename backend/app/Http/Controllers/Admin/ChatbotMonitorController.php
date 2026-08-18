@@ -20,9 +20,17 @@ class ChatbotMonitorController extends Controller
     public function metrics(Request $request)
     {
         $days = min(90, max(1, (int) $request->query('days', 30)));
-        $since = Carbon::today()->subDays($days - 1);
 
-        $answers = ChatbotMessage::assistant()->where('created_at', '>=', $since);
+        // Rentangnya dihitung dari tengah malam WIB, bukan UTC: "30 hari
+        // terakhir" harus berarti 30 hari menurut kalender pemakainya.
+        $since = Carbon::today($this->tz())->subDays($days - 1);
+
+        // Kolom disimpan UTC, jadi pembandingnya harus UTC juga — Carbon
+        // ber-zona WIB akan dirender sebagai jam dinding WIB dan menggeser
+        // batas rentang sejauh 7 jam.
+        $sinceUtc = $since->copy()->utc();
+
+        $answers = ChatbotMessage::assistant()->where('created_at', '>=', $sinceUtc);
 
         $totals = (clone $answers)
             ->selectRaw('COUNT(*) as total')
@@ -48,8 +56,8 @@ class ChatbotMonitorController extends Controller
             'range_days' => $days,
             'since' => $since->toDateString(),
 
-            'conversations' => ChatbotConversation::where('created_at', '>=', $since)->count(),
-            'questions' => ChatbotMessage::where('role', 'user')->where('created_at', '>=', $since)->count(),
+            'conversations' => ChatbotConversation::where('created_at', '>=', $sinceUtc)->count(),
+            'questions' => ChatbotMessage::where('role', 'user')->where('created_at', '>=', $sinceUtc)->count(),
             'answers' => $total,
 
             'latency' => [
@@ -79,20 +87,42 @@ class ChatbotMonitorController extends Controller
                 ),
             ],
 
-            'daily' => $this->daily($since, $days),
-            'gaps' => $this->gaps($since),
-            'top_sources' => $this->topSources($since),
+            'daily' => $this->daily($since, $sinceUtc, $days),
+            'gaps' => $this->gaps($sinceUtc),
+            'top_sources' => $this->topSources($sinceUtc),
         ]);
     }
 
-    /** Volume harian — dipakai grafik batang di halaman pemantauan. */
-    protected function daily(Carbon $since, int $days): array
+    /** Zona waktu yang dilihat pemakai. Penyimpanan tetap UTC. */
+    protected function tz(): string
     {
+        return (string) config('chatbot.timezone');
+    }
+
+    /** Waktu untuk dibaca manusia, dikonversi dari UTC ke zona tampilan. */
+    protected function local(?Carbon $at): ?string
+    {
+        return $at?->copy()->timezone($this->tz())->toDateTimeString();
+    }
+
+    /**
+     * Volume harian — dipakai grafik batang di halaman pemantauan.
+     *
+     * Pengelompokannya di PHP, bukan DATE() di SQL, karena batas harinya:
+     * pertanyaan pukul 06.00 WIB tersimpan sebagai 23.00 UTC hari sebelumnya,
+     * sehingga DATE(created_at) menaruhnya pada batang yang keliru. Menggeser
+     * di dalam SQL bisa saja, tetapi sintaksnya berbeda antara MySQL dan
+     * SQLite (yang dipakai pengujian) — sedangkan jendelanya paling lama 90
+     * hari pada halaman khusus admin, jadi menghitung di PHP masih murah.
+     */
+    protected function daily(Carbon $since, Carbon $sinceUtc, int $days): array
+    {
+        $tz = $this->tz();
+
         $rows = ChatbotMessage::where('role', 'user')
-            ->where('created_at', '>=', $since)
-            ->selectRaw('DATE(created_at) as day, COUNT(*) as jumlah')
-            ->groupBy('day')
-            ->pluck('jumlah', 'day');
+            ->where('created_at', '>=', $sinceUtc)
+            ->pluck('created_at')
+            ->countBy(fn (Carbon $at) => $at->copy()->timezone($tz)->toDateString());
 
         $out = [];
         for ($i = 0; $i < $days; $i++) {
@@ -107,10 +137,10 @@ class ChatbotMonitorController extends Controller
      * Pertanyaan yang tidak menemukan pengetahuan apa pun.
      * Ini daftar kerja paling berguna bagi admin: celah basis pengetahuan.
      */
-    protected function gaps(Carbon $since): array
+    protected function gaps(Carbon $sinceUtc): array
     {
         return ChatbotMessage::assistant()
-            ->where('created_at', '>=', $since)
+            ->where('created_at', '>=', $sinceUtc)
             ->where('outcome', ChatbotMessage::NO_CONTEXT)
             ->with('conversation:id,title')
             ->latest('id')
@@ -118,19 +148,19 @@ class ChatbotMonitorController extends Controller
             ->get()
             ->map(fn ($m) => [
                 'question' => $m->conversation?->title ?? '(tanpa judul)',
-                'at' => $m->created_at?->toDateTimeString(),
+                'at' => $this->local($m->created_at),
                 'feedback' => $m->feedback,
             ])
             ->all();
     }
 
     /** Dokumen yang paling sering menjadi rujukan jawaban. */
-    protected function topSources(Carbon $since): array
+    protected function topSources(Carbon $sinceUtc): array
     {
         $counts = [];
 
         ChatbotMessage::assistant()
-            ->where('created_at', '>=', $since)
+            ->where('created_at', '>=', $sinceUtc)
             ->whereNotNull('sources')
             ->pluck('sources')
             ->each(function ($sources) use (&$counts) {
@@ -184,7 +214,7 @@ class ChatbotMonitorController extends Controller
                 'user' => $c->user?->name ?? '(pengguna terhapus)',
                 'role' => $c->role,
                 'message_count' => $c->message_count,
-                'last_message_at' => $c->last_message_at?->toDateTimeString(),
+                'last_message_at' => $this->local($c->last_message_at),
                 'fallback_count' => $c->fallback_count,
                 'gap_count' => $c->gap_count,
                 'down_count' => $c->down_count,
@@ -210,7 +240,7 @@ class ChatbotMonitorController extends Controller
                 'latency_ms' => $m->latency_ms,
                 'sources' => $m->sources ?? [],
                 'feedback' => $m->feedback,
-                'at' => $m->created_at?->toDateTimeString(),
+                'at' => $this->local($m->created_at),
             ]),
         ]);
     }

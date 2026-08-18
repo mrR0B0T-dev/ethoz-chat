@@ -24,8 +24,25 @@ class ChatbotMonitorTest extends TestCase
         ]);
     }
 
+    /**
+     * Bahan yang cocok dengan pertanyaan uji — tanpa ini mode ekstraktif
+     * menolak tanpa memanggil model, sehingga metriknya tidak pernah terisi.
+     */
+    protected function seedCuti(): void
+    {
+        if (! ChatbotKnowledge::where('title', 'Panduan Cuti')->exists()) {
+            ChatbotKnowledge::create([
+                'title' => 'Panduan Cuti',
+                'content' => 'Cuti tahunan diberikan sebanyak 12 (dua belas) hari kerja dalam satu tahun.',
+                'scope' => 'all',
+            ]);
+        }
+    }
+
     protected function fakeClaude(string $text = 'Cuti tahunan Anda 12 hari.'): void
     {
+        $this->seedCuti();
+
         Http::fake([
             'api.anthropic.com/*' => Http::response([
                 'model' => 'claude-haiku-4-5-20251001',
@@ -109,9 +126,10 @@ class ChatbotMonitorTest extends TestCase
 
     public function test_kegagalan_api_terekam_sebagai_fallback(): void
     {
+        $this->seedCuti();
         Http::fake(['api.anthropic.com/*' => Http::response(['error' => ['type' => 'overloaded_error']], 529)]);
 
-        $this->ask(User::factory()->create(), 'Halo')->assertOk();
+        $this->ask(User::factory()->create(), 'Berapa hak cuti tahunan?')->assertOk();
 
         $this->assertSame(ChatbotMessage::FALLBACK, ChatbotMessage::assistant()->firstOrFail()->outcome);
     }
@@ -175,7 +193,9 @@ class ChatbotMonitorTest extends TestCase
         $this->assertSame(1, $metrics['outcomes']['answered']);
         $this->assertSame(1, $metrics['outcomes']['no_context']);
         $this->assertSame(1, $metrics['feedback']['up']);
-        $this->assertSame(2400, $metrics['tokens']['input']);
+        // Hanya SATU panggilan model: pertanyaan yang tidak menemukan dokumen
+        // ditolak tanpa menyentuh API, jadi tidak ada token yang terpakai.
+        $this->assertSame(1200, $metrics['tokens']['input']);
         $this->assertGreaterThan(0, $metrics['tokens']['estimated_cost_usd']);
         $this->assertSame('Panduan Cuti', $metrics['top_sources'][0]['title']);
         $this->assertCount(1, $metrics['gaps']);
@@ -192,6 +212,72 @@ class ChatbotMonitorTest extends TestCase
         // Hari tanpa aktivitas tetap muncul sebagai nol agar grafik tidak bolong.
         $this->assertCount(7, $metrics['daily']);
         $this->assertSame(0, $metrics['daily'][0]['count']);
+    }
+
+    /**
+     * Batas hari mengikuti WIB, bukan UTC.
+     *
+     * Pertanyaan pukul 06.30 WIB tersimpan sebagai 23.30 UTC HARI SEBELUMNYA.
+     * Selama pengelompokan memakai DATE(created_at) mentah, pertanyaan pagi
+     * hari selalu terhitung pada batang kemarin — grafiknya terlihat wajar,
+     * hanya saja setiap pagi dicatat di hari yang salah.
+     */
+    public function test_grafik_harian_memakai_batas_hari_wib(): void
+    {
+        $percakapan = ChatbotConversation::create([
+            'user_id' => User::factory()->create()->id,
+            'role' => 'staff',
+            'title' => 'Pertanyaan pagi',
+        ]);
+
+        // 23.30 UTC = 06.30 WIB keesokan harinya.
+        $utc = now()->utc()->startOfDay()->subDay()->setTime(23, 30);
+
+        ChatbotMessage::create([
+            'conversation_id' => $percakapan->id,
+            'role' => 'user',
+            'content' => 'Berapa hak cuti tahunan?',
+            'created_at' => $utc,
+            'updated_at' => $utc,
+        ]);
+
+        $metrics = $this->actingAs($this->admin())
+            ->getJson('/api/admin/chatbot/metrics?days=7')
+            ->assertOk()
+            ->json();
+
+        $hariWib = $utc->copy()->timezone(config('chatbot.timezone'))->toDateString();
+        $hariUtc = $utc->toDateString();
+        $this->assertNotSame($hariUtc, $hariWib, 'pengujian ini hanya bermakna bila keduanya berbeda hari');
+
+        $perHari = collect($metrics['daily'])->pluck('count', 'day');
+
+        $this->assertSame(1, (int) $perHari[$hariWib], 'seharusnya tercatat pada hari WIB');
+        $this->assertSame(0, (int) ($perHari[$hariUtc] ?? 0), 'tidak boleh tercatat pada hari UTC');
+    }
+
+    public function test_waktu_yang_ditampilkan_memakai_zona_wib(): void
+    {
+        $this->fakeClaude();
+
+        $this->actingAs(User::factory()->create())
+            ->postJson('/api/chatbot/send', ['messages' => [
+                ['role' => 'user', 'content' => 'Berapa hak cuti tahunan?'],
+            ]])
+            ->assertOk();
+
+        $percakapan = ChatbotConversation::first();
+        $harapan = $percakapan->last_message_at
+            ->copy()->timezone(config('chatbot.timezone'))->toDateTimeString();
+
+        $rows = $this->actingAs($this->admin())
+            ->getJson('/api/admin/chatbot/conversations')
+            ->assertOk()
+            ->json();
+
+        $this->assertSame($harapan, $rows[0]['last_message_at']);
+        // Sanity: memang bergeser dari nilai UTC yang tersimpan.
+        $this->assertNotSame($percakapan->last_message_at->toDateTimeString(), $rows[0]['last_message_at']);
     }
 
     public function test_daftar_percakapan_bisa_disaring_ke_yang_bermasalah(): void

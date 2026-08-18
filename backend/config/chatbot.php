@@ -13,6 +13,57 @@ return [
     |
     */
 
+    /*
+    |--------------------------------------------------------------------------
+    | Zona waktu tampilan
+    |--------------------------------------------------------------------------
+    |
+    | Waktu TETAP disimpan dalam UTC — itu yang membuat data lama tidak perlu
+    | ditulis ulang dan tetap benar bila suatu saat ada cabang di zona lain.
+    | Yang berubah hanya penyajiannya: setiap waktu yang dibaca manusia
+    | dikonversi ke zona ini lebih dulu.
+    |
+    | Termasuk pengelompokan harian pada grafik pemantauan: pertanyaan pukul
+    | 06.00 WIB tersimpan sebagai 23.00 UTC hari sebelumnya, jadi tanpa
+    | konversi ia akan terhitung pada batang hari yang keliru.
+    |
+    */
+
+    /*
+    |--------------------------------------------------------------------------
+    | Simulasi perhitungan
+    |--------------------------------------------------------------------------
+    |
+    | Angkanya dihitung PHP, bukan model — lihat App\Services\PayrollSimulator.
+    | Tetapan di bawah disalin dari PEDOMAN PELAKSANAAN dan ditaruh di sini
+    | supaya bisa diperiksa dan dikoreksi tanpa mengubah kode bila aturannya
+    | direvisi.
+    |
+    */
+
+    'simulasi' => [
+        'enabled' => (bool) env('CHATBOT_SIMULASI', true),
+
+        'lembur' => [
+            // "Perhitungan upah lembur biasa sejam adalah 1/173 x Gaji sebulan."
+            'pembagi' => (int) env('CHATBOT_LEMBUR_PEMBAGI', 173),
+
+            // Hari kerja: jam pertama 1½ kali, selebihnya 2 kali.
+            'pengali_jam_pertama' => (float) env('CHATBOT_LEMBUR_JAM1', 1.5),
+            'pengali_jam_berikutnya' => (float) env('CHATBOT_LEMBUR_JAM2', 2),
+
+            // Sabtu/Minggu/Hari Raya: jam ke-1 s.d. ke-8 dihitung 2 kali.
+            'pengali_libur' => (float) env('CHATBOT_LEMBUR_LIBUR', 2),
+
+            // "paling banyak 3 (tiga) jam dalam 1 (satu) hari" (hari kerja),
+            // "maksimal lembur selama 8 jam" (Sabtu/Minggu/Hari Raya).
+            'maks_jam_kerja' => (int) env('CHATBOT_LEMBUR_MAKS_KERJA', 3),
+            'maks_jam_libur' => (int) env('CHATBOT_LEMBUR_MAKS_LIBUR', 8),
+        ],
+    ],
+
+    'timezone' => env('CHATBOT_TIMEZONE', 'Asia/Jakarta'),
+
     'upload_max_kb' => (int) env('CHATBOT_UPLOAD_MAX_KB', 51200), // 50 MB
 
     'content_max_chars' => (int) env('CHATBOT_CONTENT_MAX_CHARS', 2000000),
@@ -30,6 +81,22 @@ return [
     |
     */
 
+    /*
+    |--------------------------------------------------------------------------
+    | Pembacaan PDF
+    |--------------------------------------------------------------------------
+    */
+
+    'pdf' => [
+        /*
+         | Batas mengembangnya SATU aliran terkompresi di dalam PDF (byte).
+         | Bawaan pustaka 0 = tanpa batas, dan satu objek gambar raksasa cukup
+         | untuk menghabiskan memori proses lalu mematikan pekerja antrean.
+         | Tetap harus lebih kecil daripada memory_limit PHP.
+         */
+        'decode_memory_limit' => (int) env('CHATBOT_PDF_DECODE_MEMORY', 128 * 1024 * 1024),
+    ],
+
     'uploads' => [
         // Cakram penyimpanan sementara. Bawaan 'local' = storage/app/private.
         'disk' => env('CHATBOT_UPLOAD_DISK', 'local'),
@@ -45,7 +112,40 @@ return [
         'tries' => (int) env('CHATBOT_EXTRACT_TRIES', 2),
 
         // Batas waktu satu pekerjaan (detik). PDF pindai tebal butuh lama.
+        //
+        // CATATAN: queue.connections.database.retry_after diturunkan dari nilai
+        // ini + 60 detik. Jangan menyetel retry_after lebih kecil daripada
+        // timeout — antrean akan mengira pekerjaan yang masih berjalan sudah
+        // macet lalu menjalankannya ulang secara bersamaan.
         'timeout' => (int) env('CHATBOT_EXTRACT_TIMEOUT', 1800),
+
+        // Seberapa lama pekerjaan boleh menunggu tanpa ada pekerja yang
+        // mengambilnya sebelum konsol menganggap antreannya macet (detik).
+        'stalled_after' => (int) env('CHATBOT_EXTRACT_STALLED_AFTER', 60),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Pekerja antrean otomatis
+    |--------------------------------------------------------------------------
+    |
+    | Aplikasi menyalakan sendiri `queue:work --stop-when-empty` saat ada
+    | dokumen menunggu, jadi unggahan berjalan tanpa perlu ada yang mengetik
+    | perintah itu lebih dulu. Pekerjanya berumur pendek: berhenti sendiri
+    | begitu antrean habis.
+    |
+    | MATIKAN (CHATBOT_AUTO_WORKER=false) bila di produksi sudah ada
+    | supervisor/systemd yang menjaga pekerja tetap hidup — biar tidak ada dua
+    | pihak yang menyalakan proses.
+    |
+    */
+
+    'auto_worker' => [
+        'enabled' => (bool) env('CHATBOT_AUTO_WORKER', true),
+
+        // Jendela peredam (detik): beberapa unggahan sekaligus hanya memicu
+        // satu proses, karena satu pekerja menguras seluruh antrean.
+        'spawn_window' => (int) env('CHATBOT_AUTO_WORKER_WINDOW', 15),
     ],
 
     /*
@@ -165,6 +265,77 @@ return [
     |
     */
 
+    /*
+    |--------------------------------------------------------------------------
+    | Mode ekstraktif (grounded)
+    |--------------------------------------------------------------------------
+    |
+    | Asisten hanya boleh menampilkan teks yang benar-benar ada di dokumen,
+    | dikutip apa adanya, lengkap dengan sumbernya — dan wajib menolak bila
+    | tidak menemukan bahannya.
+    |
+    */
+
+    'grounded' => [
+        /*
+         | Kalimat penolakan baku (Aturan 6). Dipakai dua kali: di dalam prompt,
+         | dan sebagai balasan langsung saat pencarian tidak menemukan apa pun
+         | (model tidak dipanggil sama sekali).
+         |
+         | CATATAN: kalimat bawaan menyebut "dokumen yang tersedia untuk akses
+         | Anda" — jadi mengakui adanya pembatasan akses. Bila kebijakannya
+         | tidak ingin menyinggung hal itu, ganti lewat CHATBOT_REFUSAL.
+         */
+        'refusal' => env(
+            'CHATBOT_REFUSAL',
+            'Maaf, informasi tersebut tidak saya temukan pada dokumen yang tersedia untuk akses Anda. '
+            .'Silakan hubungi Tim Support HCMS untuk kepastiannya.',
+        ),
+
+        // Modul opsional §5: ringkasan bahasa sederhana setelah kutipan.
+        'plain_language' => (bool) env('CHATBOT_PLAIN_LANGUAGE', false),
+
+        /*
+         | Cukup longgar untuk beberapa kutipan panjang sekaligus. Kutipan yang
+         | terpotong di tengah kalimat melanggar Aturan 2 secara tidak sengaja,
+         | jadi batas ini sengaja tidak pelit.
+         */
+        /*
+         | Jawaban jobdesc lengkap memuat sepuluh bagian sekaligus (tugas,
+         | indikator, wewenang, kompetensi, persyaratan) dan mudah menembus
+         | 3.000 token — batas lama memotong jawaban di tengah bagian.
+         */
+        'max_tokens' => (int) env('CHATBOT_MAX_TOKENS', 16000),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Dokumen Job Description
+    |--------------------------------------------------------------------------
+    |
+    | Berkas jobdesc memuat ratusan jabatan, masing-masing beberapa halaman
+    | dengan kepala "Nama Jabatan : X". Pertanyaan tentang satu jabatan
+    | dijawab dari blok jabatan itu secara utuh, bukan dari potongan hasil
+    | pencarian — lihat App\Services\JobdescLocator untuk alasan terukurnya.
+    |
+    */
+
+    'jobdesc' => [
+        'enabled' => (bool) env('CHATBOT_JOBDESC', true),
+
+        /*
+         | Anggaran karakter satu jawaban jabatan. Satu jabatan ±6.400
+         | karakter (median), dan blok terbesar yang terukur ±32.000 karena
+         | beberapa unit memakai judul jabatan yang sama berturut-turut.
+         | 40.000 membuat blok terbesar pun tetap masuk utuh.
+         */
+        'char_budget' => (int) env('CHATBOT_JOBDESC_BUDGET', 40000),
+
+        // Berapa jabatan boleh ikut sekaligus — memungkinkan pertanyaan
+        // pembanding ("bedanya Staff Driver dan Staff Messenger").
+        'max_positions' => (int) env('CHATBOT_JOBDESC_MAX_POSITIONS', 3),
+    ],
+
     'retrieval' => [
         'enabled' => (bool) env('CHATBOT_RETRIEVAL', true),
 
@@ -192,8 +363,33 @@ return [
     */
 
     'history' => [
-        // Jumlah pesan terakhir yang ikut sebagai konteks percakapan.
-        'max_turns' => (int) env('CHATBOT_MAX_TURNS', 20),
+        /*
+         | Jumlah pesan terakhir yang ikut sebagai konteks percakapan.
+         |
+         | Sengaja pendek: pada mode ekstraktif, jawaban lama TIDAK boleh
+         | menjadi sumber jawaban baru — tiap giliran harus dicari ulang dari
+         | dokumen. Riwayat panjang justru memancing model mendaur ulang
+         | kutipan lama yang belum tentu masih relevan.
+         */
+        'max_turns' => (int) env('CHATBOT_MAX_TURNS', 6),
+
+        /*
+         | Batas panjang SATU pesan, berbeda menurut penulisnya.
+         |
+         | Dulu keduanya 4.000. Giliran "assistant" adalah jawaban kita
+         | sendiri yang dikirim balik sebagai riwayat, dan jawaban jobdesc
+         | lengkap wajar menembus 8.000 karakter — batas lama menolaknya
+         | dengan 422 sehingga seluruh percakapan lanjutan mati.
+         */
+        'user_max_chars' => (int) env('CHATBOT_USER_MAX_CHARS', 4000),
+        'assistant_max_chars' => (int) env('CHATBOT_ASSISTANT_MAX_CHARS', 100000),
+
+        /*
+         | Anggaran total riwayat yang ikut ke model. Giliran tertua dibuang
+         | lebih dulu supaya pertanyaan lanjutan atas jawaban terakhir tetap
+         | punya konteks penuh. 0 = tanpa batas.
+         */
+        'char_budget' => (int) env('CHATBOT_HISTORY_CHARS', 16000),
     ],
 
     /*

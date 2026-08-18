@@ -24,9 +24,31 @@ class ChatbotStreamTest extends TestCase
         ]);
     }
 
+    /**
+     * Bahan yang cocok dengan pertanyaan uji.
+     *
+     * Mode ekstraktif menolak tanpa membuka aliran ke model bila tidak ada
+     * potongan dokumen yang cocok.
+     */
+    protected function seedCuti(): void
+    {
+        if (! ChatbotKnowledge::where('title', 'Panduan Cuti')->exists()) {
+            ChatbotKnowledge::create([
+                'title' => 'Panduan Cuti',
+                'content' => 'Cuti tahunan diberikan sebanyak 12 (dua belas) hari kerja dalam satu tahun.',
+                'scope' => 'all',
+            ]);
+        }
+    }
+
+    /** Pertanyaan yang pasti menemukan seedCuti(). */
+    protected const PERTANYAAN = 'Berapa hak cuti tahunan?';
+
     /** Aliran SSE tiruan, persis bentuk yang dikirim Anthropic. */
     protected function fakeStream(array $pieces = ['Cuti tahunan ', '12 hari kerja.']): void
     {
+        $this->seedCuti();
+
         $lines = [
             'event: message_start',
             'data: '.json_encode([
@@ -91,11 +113,23 @@ class ChatbotStreamTest extends TestCase
         $this->assertStringContainsString('event: done', $body);
     }
 
+    /** Jalur aliran punya badan permintaannya sendiri — dijaga terpisah. */
+    public function test_aliran_tidak_menyertakan_temperature_dan_top_p_sekaligus(): void
+    {
+        $this->fakeStream();
+
+        $this->ask(User::factory()->create(), self::PERTANYAAN)->streamedContent();
+
+        Http::assertSent(fn ($r) => $r['stream'] === true
+            && $r['temperature'] === 0
+            && ! array_key_exists('top_p', $r->data()));
+    }
+
     public function test_id_pesan_dikirim_di_awal_agar_penilaian_langsung_aktif(): void
     {
         $this->fakeStream();
 
-        $body = $this->ask(User::factory()->create(), 'Halo')->streamedContent();
+        $body = $this->ask(User::factory()->create(), self::PERTANYAAN)->streamedContent();
         $answer = ChatbotMessage::assistant()->firstOrFail();
 
         // "meta" mendahului potongan teks pertama.
@@ -125,7 +159,7 @@ class ChatbotStreamTest extends TestCase
         // paket jaringan tidak boleh hilang atau menggandakan teks.
         $this->fakeStream(['Bagian satu. ', 'Bagian dua. ', 'Bagian tiga.']);
 
-        $this->ask(User::factory()->create(), 'Halo')->streamedContent();
+        $this->ask(User::factory()->create(), self::PERTANYAAN)->streamedContent();
 
         $this->assertSame(
             'Bagian satu. Bagian dua. Bagian tiga.',
@@ -149,9 +183,10 @@ class ChatbotStreamTest extends TestCase
 
     public function test_kegagalan_upstream_dibalas_pesan_cadangan(): void
     {
+        $this->seedCuti();
         Http::fake(['api.anthropic.com/*' => Http::response(['error' => ['type' => 'overloaded_error']], 529)]);
 
-        $body = $this->ask(User::factory()->create(), 'Halo')->streamedContent();
+        $body = $this->ask(User::factory()->create(), self::PERTANYAAN)->streamedContent();
 
         $this->assertStringContainsString('event: error', $body);
         $this->assertStringContainsString('Maaf, asisten sedang sibuk', $body);
@@ -161,12 +196,29 @@ class ChatbotStreamTest extends TestCase
         $this->assertSame('Maaf, asisten sedang sibuk. Coba lagi sebentar.', $answer->content);
     }
 
+    public function test_lanjutan_setelah_jawaban_panjang_tetap_membuka_aliran(): void
+    {
+        // Jalur aliran memakai aturan validasi yang sama — dan justru jalur
+        // inilah yang dipakai aplikasi, jadi ia harus diuji terpisah.
+        $this->fakeStream();
+
+        $jawabanJobdesc = str_repeat('Tugas dan tanggung jawab auditor. ', 250);
+
+        $this->actingAs(User::factory()->create())
+            ->post('/api/chatbot/stream', ['messages' => [
+                ['role' => 'user', 'content' => 'job description Auditor'],
+                ['role' => 'assistant', 'content' => $jawabanJobdesc],
+                ['role' => 'user', 'content' => self::PERTANYAAN],
+            ]])
+            ->assertOk();
+    }
+
     public function test_tanpa_kunci_api_tidak_membuka_aliran(): void
     {
         config(['services.anthropic.key' => null]);
         Http::fake();
 
-        $this->ask(User::factory()->create(), 'Halo')->assertStatus(503);
+        $this->ask(User::factory()->create(), self::PERTANYAAN)->assertStatus(503);
 
         Http::assertNothingSent();
     }

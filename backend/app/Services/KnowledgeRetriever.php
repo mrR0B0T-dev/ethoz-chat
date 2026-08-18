@@ -18,6 +18,8 @@ use Illuminate\Support\Collection;
  */
 class KnowledgeRetriever
 {
+    public function __construct(protected JobdescLocator $jobdesc) {}
+
     /** Kata umum Bahasa Indonesia + kata tanya: tidak membedakan dokumen. */
     private const STOPWORDS = [
         'yang', 'dan', 'di', 'ke', 'dari', 'untuk', 'pada', 'dengan', 'adalah', 'itu',
@@ -29,14 +31,24 @@ class KnowledgeRetriever
     ];
 
     /**
-     * @return array{context: string, sources: list<string>, matched: bool}
+     * @return array{passages: list<array{id:string,title:string,page:?int,version:string,text:string}>, sources: list<string>, matched: bool}
      */
     public function retrieve(string $question, Collection $allowed): array
     {
-        $empty = ['context' => '', 'sources' => [], 'matched' => false];
+        $empty = ['passages' => [], 'sources' => [], 'matched' => false];
 
         if ($allowed->isEmpty()) {
             return $empty;
+        }
+
+        // Pertanyaan tentang sebuah jabatan dijawab dari dokumen jabatan itu
+        // secara UTUH, bukan dari potongan terbaik. Lihat JobdescLocator:
+        // pencarian potongan terbukti menjatuhkan bagian "Wewenang" dan
+        // "Kualifikasi Umum", sekaligus menyeret potongan jabatan lain.
+        $jobdesc = $this->jobdesc->locate($question, $allowed);
+
+        if ($jobdesc !== null) {
+            return $jobdesc;
         }
 
         $terms = $this->tokenize($question);
@@ -98,16 +110,22 @@ class KnowledgeRetriever
         // Kembalikan ke urutan asli dokumen supaya alur kalimat tetap masuk akal.
         usort($picked, fn ($a, $b) => [$a['title'], $a['order']] <=> [$b['title'], $b['order']]);
 
-        $blocks = [];
         $sources = [];
 
         foreach ($picked as $p) {
             $sources[$p['title']] = true;
-            $blocks[] = "[{$p['title']}]\n{$p['text']}";
         }
 
         return [
-            'context' => implode("\n\n", $blocks),
+            // Potongan beserta keterangannya; ChatbotService merangkainya
+            // menjadi blok <DOKUMEN> agar kutipannya bisa diberi sumber.
+            'passages' => array_map(fn ($p) => [
+                'id' => $p['id'],
+                'title' => $p['title'],
+                'page' => $p['page'],
+                'version' => $p['version'],
+                'text' => $p['text'],
+            ], $picked),
             'sources' => array_keys($sources),
             'matched' => true,
         ];
@@ -116,7 +134,15 @@ class KnowledgeRetriever
     /**
      * Pecah tiap entri menjadi potongan seukuran paragraf.
      *
-     * @return list<array{title:string, text:string, order:int, tokens:list<string>}>
+     * `title` dipakai dua hal: menyusun daftar `sources` untuk halaman
+     * pemantauan admin, dan ikut ditokenkan agar judul bisa mencocokkan.
+     *
+     * `page` dan `version` TIDAK ikut ke prompt — sejak jawaban dikelompokkan
+     * per Perihal, model tidak lagi menerima keterangan asal dokumen sama
+     * sekali (lihat ChatbotService::renderKonteks). Keduanya dipertahankan
+     * sebagai metadata sisi-server saja.
+     *
+     * @return list<array{id:string, title:string, page:?int, version:string, text:string, order:int, tokens:list<string>}>
      */
     protected function passages(Collection $allowed): array
     {
@@ -129,9 +155,14 @@ class KnowledgeRetriever
                 continue;
             }
 
+            $version = optional($entry->updated_at)->toDateString() ?? '-';
+
             foreach ($this->split($content, $size) as $i => $chunk) {
                 $out[] = [
+                    'id' => sprintf('doc_%d_c%02d', $entry->id, $i + 1),
                     'title' => (string) $entry->title,
+                    'page' => $this->pageOf($chunk),
+                    'version' => $version,
                     'text' => $chunk,
                     'order' => $i,
                     // Judul ikut ditokenkan agar "panduan cuti" cocok lewat judulnya.
@@ -141,6 +172,18 @@ class KnowledgeRetriever
         }
 
         return $out;
+    }
+
+    /**
+     * Nomor halaman potongan, dari penanda "[Halaman N]" pertama di dalamnya.
+     *
+     * Bila potongan dimulai di tengah halaman, penandanya berada di potongan
+     * sebelumnya — karena itu split() sengaja selalu memulai potongan baru
+     * pada batas halaman, sehingga penandanya ikut terbawa.
+     */
+    protected function pageOf(string $chunk): ?int
+    {
+        return preg_match('/\[Halaman (\d+)\]/u', $chunk, $m) ? (int) $m[1] : null;
     }
 
     /**
@@ -159,6 +202,18 @@ class KnowledgeRetriever
             $paragraph = trim($paragraph);
             if ($paragraph === '') {
                 continue;
+            }
+
+            /*
+             | Batas struktur: halaman baru, BAB, atau Pasal selalu memulai
+             | potongan baru. Kutipan yang terpotong di tengah pasal terbaca
+             | sebagai jawaban yang salah walaupun modelnya patuh — dan
+             | penanda "[Halaman N]" harus ikut di potongan yang sama supaya
+             | nomor halamannya bisa dikutip.
+             */
+            if ($buffer !== '' && $this->startsSection($paragraph)) {
+                $chunks[] = $buffer;
+                $buffer = '';
             }
 
             // Paragraf tunggal yang sangat panjang dipotong per baris.
@@ -187,6 +242,15 @@ class KnowledgeRetriever
         }
 
         return $chunks;
+    }
+
+    /** Awal satuan struktur dokumen: halaman, bab, pasal, atau lampiran. */
+    protected function startsSection(string $paragraph): bool
+    {
+        return (bool) preg_match(
+            '/^\s*(\[Halaman \d+\]|BAB\s+[IVXLC\d]|Pasal\s+\d|LAMPIRAN\b)/ui',
+            $paragraph,
+        );
     }
 
     /** @return list<string> */

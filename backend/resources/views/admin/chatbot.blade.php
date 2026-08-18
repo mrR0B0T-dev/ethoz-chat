@@ -7,7 +7,6 @@
 @section('head')
     <meta name="csrf-token" content="{{ csrf_token() }}">
     <meta name="theme-color" content="#0A2A55">
-    <link rel="icon" type="image/svg+xml" href="../favicon.svg">
 @endsection
 
 @section('title', 'Konsol Admin — Ethoz Chat')
@@ -17,9 +16,7 @@
     <header class="topbar">
         <div class="brand">
             <div class="dot">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                    <path d="M13 6.4l.9 2.1 2.1.9-2.1.9-.9 2.1-.9-2.1-2.1-.9 2.1-.9.9-2.1Z" fill="#0A2A55" />
-                </svg>
+                <img src="{{ asset('favicon.svg') }}" alt="Logo Ethoz" width="34" height="34">
             </div>
             <div>
                 <h1>Ethoz Chat</h1>
@@ -94,6 +91,8 @@
                     dibaca lewat OCR — prosesnya berjalan di latar, statusnya muncul di daftar.
                 </div>
             </div>
+
+            <div id="queueWarning" class="queue-warning" role="alert" hidden></div>
 
             <div id="kbList"></div>
             <button class="add" id="addManual">+ Tambah manual</button>
@@ -472,6 +471,35 @@
                 statusTimer = null;
             }
 
+            /* Antrean macet: pekerjaan menumpuk tetapi tidak ada pekerja yang
+               mengambilnya. Tanpa pemberitahuan ini, dokumen tampil "Antre"
+               tanpa batas dan admin tidak punya petunjuk apa pun. */
+            function renderQueueWarning(q) {
+                const box = document.getElementById('queueWarning');
+                if (!box) return;
+
+                if (!q || !q.stalled) {
+                    box.hidden = true;
+                    return;
+                }
+
+                const menit = Math.max(1, Math.round((q.oldest_seconds || 0) / 60));
+
+                // Pekerja antrean dinyalakan sendiri oleh aplikasi. Kalau
+                // pekerjaan tetap menumpuk, berarti proses itu gagal berjalan —
+                // barulah admin perlu turun tangan.
+                box.innerHTML = q.auto_worker
+                    ? `<strong>Pemrosesan tertahan.</strong> ${q.pending} dokumen menunggu ` +
+                      `(terlama ${menit} menit). Pekerja antrean seharusnya menyala sendiri; ` +
+                      `karena belum jalan juga, periksa <code>storage/logs/laravel.log</code> ` +
+                      `atau jalankan <code>php artisan queue:work</code> secara manual.`
+                    : `<strong>Antrean tidak berjalan.</strong> ${q.pending} dokumen menunggu ` +
+                      `(terlama ${menit} menit) dan pekerja otomatis dimatikan ` +
+                      `(<code>CHATBOT_AUTO_WORKER=false</code>). Pastikan supervisor/systemd ` +
+                      `menjalankan <code>php artisan queue:work</code>.`;
+                box.hidden = false;
+            }
+
             function watchStatuses() {
                 if (statusTimer) return;
                 statusTimer = setInterval(pollStatuses, 3000);
@@ -480,9 +508,11 @@
             async function pollStatuses() {
                 let rows;
                 try {
-                    rows = await api(`${base}/documents/status`, {
+                    const res = await api(`${base}/documents/status`, {
                         headers: ACCEPT
                     });
+                    rows = res.documents;
+                    renderQueueWarning(res.queue);
                 } catch (e) {
                     // Jangan membanjiri admin dengan galat jaringan berulang.
                     stopWatching();
@@ -587,5 +617,9 @@
             document.getElementById('kbList').innerHTML = skeleton();
             loadSettings();
             loadKnowledge();
+
+            // Sekali saat konsol dibuka: kalau antrean sedang macet, admin
+            // langsung tahu — tanpa menunggu ada dokumen tertahan lebih dulu.
+            pollStatuses();
     </script>
 @endpush

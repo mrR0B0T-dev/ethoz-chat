@@ -9,6 +9,7 @@ use PhpOffice\PhpWord\Element\Table;
 use PhpOffice\PhpWord\Element\Text;
 use PhpOffice\PhpWord\Element\TextRun;
 use PhpOffice\PhpWord\IOFactory;
+use Smalot\PdfParser\Config as PdfParserConfig;
 use Smalot\PdfParser\Parser as PdfParser;
 
 /**
@@ -65,13 +66,36 @@ class DocumentTextExtractor
 
     // ── PDF ──────────────────────────────────────────────────────
 
+    /**
+     * Setelan pembaca PDF yang menjaga pemakaian memori.
+     *
+     * Dua bawaan pustaka membuat PDF hasil pindai mematikan pekerja antrean
+     * dengan "Allowed memory size exhausted" — dan itu galat fatal, jadi
+     * tidak bisa ditangkap try/catch mana pun:
+     *
+     *  - retainImageContent = true: seluruh isi gambar ditahan di memori.
+     *    Untuk mengambil TEKS, isi gambar tidak pernah dipakai (halaman hasil
+     *    pindai ditangani OCR lewat perasteran tersendiri), jadi dimatikan.
+     *  - decodeMemoryLimit = 0: satu aliran terkompresi boleh mengembang tanpa
+     *    batas. Dibatasi agar satu objek rusak/raksasa tidak menghabiskan
+     *    seluruh memori proses.
+     */
+    protected function pdfConfig(): PdfParserConfig
+    {
+        $config = new PdfParserConfig;
+        $config->setRetainImageContent(false);
+        $config->setDecodeMemoryLimit((int) config('chatbot.pdf.decode_memory_limit'));
+
+        return $config;
+    }
+
     protected function pdf(string $path): string
     {
         $pages = [];
         $pageCount = 0;
 
         try {
-            $pdf = (new PdfParser)->parseFile($path);
+            $pdf = (new PdfParser([], $this->pdfConfig()))->parseFile($path);
             foreach ($pdf->getPages() as $i => $page) {
                 $pageCount++;
                 $text = $this->tidy((string) $page->getText());
@@ -319,8 +343,7 @@ class DocumentTextExtractor
 
     /**
      * Cadangan untuk DOCX yang XML-nya tidak sah: baca word/document.xml apa
-     * adanya, ubah penanda paragraf/sel/baris menjadi pemisah teks, lalu buang
-     * sisa tag. Tidak serapi pembacaan terstruktur, tetapi jauh lebih baik
+     * adanya. Tidak serapi pembacaan terstruktur, tetapi jauh lebih baik
      * daripada dokumen gagal terbaca seluruhnya.
      */
     protected function docxRaw(string $path): string
@@ -348,30 +371,10 @@ class DocumentTextExtractor
                     continue;
                 }
 
-                $xml = preg_replace('#<w:tab\b[^>]*/?>#', ' ', $xml) ?? $xml;
-                $xml = preg_replace('#<w:br\b[^>]*/?>#', "\n", $xml) ?? $xml;
+                $text = $this->textOfDocumentXml($xml);
 
-                // Penanda struktur sebelum seluruh tag dibuang.
-                $xml = str_replace(['</w:tc>', '</w:tr>', '</w:p>'], [' | ', "\n", "\n"], $xml);
-
-                $text = strip_tags($xml);
-                $text = html_entity_decode($text, ENT_QUOTES | ENT_XML1 | ENT_HTML5, 'UTF-8');
-
-                // Rapikan baris tabel: "a | b | " menjadi "| a | b |".
-                $lines = [];
-                foreach (preg_split('/\n/', $text) ?: [] as $line) {
-                    $line = trim(preg_replace('/[ \t]+/u', ' ', $line) ?? $line);
-                    if ($line === '') {
-                        continue;
-                    }
-                    if (str_contains($line, '|')) {
-                        $line = '| '.trim($line, ' |').' |';
-                    }
-                    $lines[] = $line;
-                }
-
-                if ($lines !== []) {
-                    $parts[] = implode(PHP_EOL, $lines);
+                if (trim($text) !== '') {
+                    $parts[] = $text;
                 }
             }
         } finally {
@@ -385,6 +388,104 @@ class DocumentTextExtractor
         }
 
         return implode(PHP_EOL, $parts);
+    }
+
+    /** Penanda struktur; dipilih dari rentang kendali agar tak bentrok isi. */
+    private const CELL = "\x01";
+
+    private const ROW = "\x02";
+
+    private const PARA = "\x03";
+
+    /**
+     * Ambil teks naskah dari word/document.xml.
+     *
+     * Dulu isinya diambil dengan strip_tags() atas SELURUH XML. Itu tidak
+     * hanya mengambil naskah: simpul teks yang bukan bagian dari isi dokumen
+     * ikut terseret, dan tabel angka tercemar sampai tidak terpakai — tarif
+     * potongan gaji terbaca sebagai "1714500150495Gaji x 25% 00Gaji x 25%",
+     * yang tidak bisa dipakai menghitung apa pun.
+     *
+     * Tiga sumber cemarannya:
+     *
+     *   - <w:instrText> — kode field, bukan naskah. Ini asal baris daftar isi
+     *     semacam "PAGEREF _Toc233290506 288".
+     *   - <mc:Fallback> — salinan cadangan objek yang sama, sehingga teksnya
+     *     muncul dua kali ("Gaji x 25% ... Gaji x 25%").
+     *   - <w:del> — teks yang SUDAH dihapus penulisnya tetapi masih tersimpan
+     *     sebagai revisi; menampilkannya sama saja mengutip aturan yang sudah
+     *     dicabut.
+     *
+     * Sekarang yang diambil HANYA isi <w:t>, dengan batas sel/baris/paragraf
+     * dipertahankan supaya tabel tetap berbentuk tabel.
+     */
+    protected function textOfDocumentXml(string $xml): string
+    {
+        foreach ([
+            '#<mc:Fallback\b.*?</mc:Fallback>#s',
+            '#<w:instrText\b.*?</w:instrText>#s',
+            '#<w:del\b.*?</w:del>#s',
+        ] as $buang) {
+            $xml = preg_replace($buang, '', $xml) ?? $xml;
+        }
+
+        $xml = preg_replace('#<w:tab\b[^>]*/?>#', ' ', $xml) ?? $xml;
+        $xml = preg_replace('#<w:br\b[^>]*/?>#', self::PARA, $xml) ?? $xml;
+
+        // Setiap sel membungkus isinya dalam <w:p>. Bila akhir paragraf itu
+        // dihitung sebagai akhir baris, tiap sel jatuh ke barisnya sendiri
+        // dan tabel tarif kembali kehilangan bentuk — justru yang dicegah.
+        $xml = preg_replace_callback(
+            '#<w:tc[^>]*>.*?</w:tc>#s',
+            fn (array $sel) => str_replace('</w:p>', ' ', $sel[0]),
+            $xml,
+        ) ?? $xml;
+        $xml = str_replace(
+            ['</w:tc>', '</w:tr>', '</w:p>'],
+            [self::CELL, self::ROW, self::PARA],
+            $xml,
+        );
+
+        $pattern = '#<w:t(?:\s[^>]*)?>(.*?)</w:t>|(['
+            .self::CELL.self::ROW.self::PARA.'])#s';
+
+        if (! preg_match_all($pattern, $xml, $matches, PREG_SET_ORDER)) {
+            return '';
+        }
+
+        $buffer = '';
+        foreach ($matches as $match) {
+            // Grup 2 = penanda struktur, grup 1 = teks di dalam <w:t>.
+            $buffer .= ($match[2] ?? '') !== '' ? $match[2] : $match[1];
+        }
+
+        $buffer = html_entity_decode($buffer, ENT_QUOTES | ENT_XML1 | ENT_HTML5, 'UTF-8');
+
+        return $this->linesOf($buffer);
+    }
+
+    /** Susun penanda menjadi baris; baris bersel ditulis sebagai tabel pipa. */
+    protected function linesOf(string $buffer): string
+    {
+        $lines = [];
+
+        foreach (preg_split('#['.self::ROW.self::PARA.']#u', $buffer) ?: [] as $raw) {
+            $isTable = str_contains($raw, self::CELL);
+
+            $cells = array_map(
+                fn (string $cell) => trim(preg_replace('/[ \t]+/u', ' ', $cell) ?? $cell),
+                explode(self::CELL, $raw),
+            );
+            $cells = array_values(array_filter($cells, fn (string $cell) => $cell !== ''));
+
+            if ($cells === []) {
+                continue;
+            }
+
+            $lines[] = $isTable ? '| '.implode(' | ', $cells).' |' : implode(' ', $cells);
+        }
+
+        return implode(PHP_EOL, $lines);
     }
 
     /** Baca gambar yang tertanam di dalam DOCX (berkas .docx adalah arsip zip). */

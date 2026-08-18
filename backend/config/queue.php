@@ -40,7 +40,22 @@ return [
             'connection' => env('DB_QUEUE_CONNECTION'),
             'table' => env('DB_QUEUE_TABLE', 'jobs'),
             'queue' => env('DB_QUEUE', 'default'),
-            'retry_after' => (int) env('DB_QUEUE_RETRY_AFTER', 90),
+
+            /*
+             | HARUS lebih besar daripada timeout pekerjaan terlama, kalau tidak
+             | antrean menganggap pekerjaan yang MASIH berjalan sebagai macet
+             | lalu melepasnya untuk dikerjakan ulang — satu PDF pindai bisa
+             | di-OCR dua kali sekaligus.
+             |
+             | Ekstraksi dokumen adalah pekerjaan terlama (lihat
+             | chatbot.extraction.timeout, bawaan 1800 detik), jadi nilainya
+             | diturunkan dari sana + selisih pengaman agar keduanya tidak
+             | pernah berbeda arah saat salah satu diubah.
+             */
+            'retry_after' => (int) env(
+                'DB_QUEUE_RETRY_AFTER',
+                (int) env('CHATBOT_EXTRACT_TIMEOUT', 1800) + 60,
+            ),
             'after_commit' => false,
         ],
 

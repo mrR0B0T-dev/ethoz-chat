@@ -10,6 +10,7 @@ use App\Services\DocumentTextExtractor;
 use App\Services\OcrService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
@@ -147,6 +148,92 @@ class DocumentExtractionTest extends TestCase
         return $path;
     }
 
+    /**
+     * DOCX yang XML-nya ditolak PhpWord, dibuat menyerupai PEDOMAN
+     * PELAKSANAAN: ada kode field daftar isi, ada objek ber-mc:AlternateContent
+     * yang menyalin teksnya dua kali, ada revisi terhapus, dan ada tabel tarif.
+     *
+     * Arsipnya sengaja hanya berisi word/document.xml — tanpa
+     * [Content_Types].xml, sehingga pembacaan terstruktur gagal dan jalur
+     * cadangan (XML mentah) yang dipakai, persis seperti dokumen aslinya.
+     */
+    protected function makeRawDocx(): string
+    {
+        $xml = <<<'XML'
+        <?xml version="1.0"?>
+        <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+                    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">
+          <w:body>
+            <w:p><w:r><w:t>PERATURAN DISIPLIN &amp; SANKSI PEGAWAI</w:t></w:r></w:p>
+            <w:p><w:r><w:instrText> PAGEREF _Toc233290506 \h 288 </w:instrText></w:r></w:p>
+            <w:p>
+              <w:del><w:r><w:delText>Aturan lama yang sudah dicabut.</w:delText></w:r></w:del>
+            </w:p>
+            <w:tbl>
+              <w:tr>
+                <w:tc><w:p><w:r><w:t>Pegawai Tetap</w:t></w:r></w:p></w:tc>
+                <w:tc><w:p><w:r>
+                  <mc:AlternateContent>
+                    <mc:Choice><w:t>Gaji x 25%</w:t></mc:Choice>
+                    <mc:Fallback><w:t>Gaji x 25%</w:t></mc:Fallback>
+                  </mc:AlternateContent>
+                </w:r></w:p></w:tc>
+                <w:tc><w:p><w:r><w:t>x 50%</w:t></w:r></w:p></w:tc>
+                <w:tc><w:p><w:r><w:t>x ( n - 2 )</w:t></w:r></w:p></w:tc>
+              </w:tr>
+              <w:tr>
+                <w:tc><w:p><w:r><w:t>Pegawai Kontrak</w:t></w:r></w:p></w:tc>
+                <w:tc><w:p><w:r><w:t>Gaji x 25%</w:t></w:r></w:p></w:tc>
+                <w:tc><w:p><w:r><w:t>x 50%</w:t></w:r></w:p></w:tc>
+                <w:tc><w:p><w:r><w:t>x ( n - 2 )</w:t></w:r></w:p></w:tc>
+              </w:tr>
+            </w:tbl>
+            <w:p><w:r><w:t>Keterangan: n = Jumlah keterlambatan dalam 1 bulan</w:t></w:r></w:p>
+          </w:body>
+        </w:document>
+        XML;
+
+        $path = tempnam(sys_get_temp_dir(), 'raw').'.docx';
+        $zip = new \ZipArchive;
+        $zip->open($path, \ZipArchive::CREATE | \ZipArchive::OVERWRITE);
+        $zip->addFromString('word/document.xml', $xml);
+        $zip->close();
+        $this->temp[] = $path;
+
+        return $path;
+    }
+
+    public function test_tabel_tarif_terbaca_utuh_dari_docx_mentah(): void
+    {
+        // Inilah kegagalan yang membuat tarif potongan gaji tidak bisa dipakai
+        // menghitung apa pun: barisnya keluar sebagai
+        // "1714500150495Gaji x 25% 00Gaji x 25%".
+        $text = $this->extractor()->extract($this->makeRawDocx(), 'docx');
+
+        $this->assertStringContainsString(
+            '| Pegawai Tetap | Gaji x 25% | x 50% | x ( n - 2 ) |',
+            $text,
+        );
+        $this->assertStringContainsString(
+            '| Pegawai Kontrak | Gaji x 25% | x 50% | x ( n - 2 ) |',
+            $text,
+        );
+        $this->assertStringContainsString('Keterangan: n = Jumlah keterlambatan', $text);
+    }
+
+    public function test_docx_mentah_membuang_kode_field_salinan_dan_revisi_terhapus(): void
+    {
+        $text = $this->extractor()->extract($this->makeRawDocx(), 'docx');
+
+        // Kode field daftar isi bukan naskah.
+        $this->assertStringNotContainsString('PAGEREF', $text);
+        // Teks yang sudah dihapus penulisnya tidak boleh muncul kembali.
+        $this->assertStringNotContainsString('Aturan lama yang sudah dicabut', $text);
+        // mc:Fallback menyalin teks yang sama — cukup sekali.
+        $this->assertStringNotContainsString('Gaji x 25% | Gaji x 25%', $text);
+        $this->assertStringNotContainsString('Gaji x 25%Gaji x 25%', $text);
+    }
+
     public function test_tabel_word_ikut_terbaca(): void
     {
         // Dulu Table dilewati diam-diam: walker hanya mengikuti getElements(),
@@ -258,10 +345,108 @@ class DocumentExtractionTest extends TestCase
         $this->actingAs($this->admin())
             ->getJson('/api/admin/chatbot/documents/status')
             ->assertOk()
-            ->assertJsonPath('0.status', ChatbotKnowledge::STATUS_PROCESSING)
-            ->assertJsonPath('0.file_name', 'struktur.png')
+            ->assertJsonPath('documents.0.status', ChatbotKnowledge::STATUS_PROCESSING)
+            ->assertJsonPath('documents.0.file_name', 'struktur.png')
             // Isi dokumen bisa bermegabyte — pemantau tidak boleh ikut menyeretnya.
-            ->assertJsonMissingPath('0.content');
+            ->assertJsonMissingPath('documents.0.content');
+    }
+
+    public function test_antrean_yang_menumpuk_tanpa_pekerja_ditandai_macet(): void
+    {
+        // Keluhan di lapangan: dokumen tampil "Antre" selamanya karena tidak ada
+        // `queue:work` yang berjalan, tanpa satu pun petunjuk di konsol.
+        config(['queue.default' => 'database']);
+
+        DB::table('jobs')->insert([
+            'queue' => config('chatbot.extraction.queue'),
+            'payload' => '{}',
+            'attempts' => 0,
+            'reserved_at' => null,
+            'available_at' => time(),
+            'created_at' => time() - 600,   // menunggu 10 menit
+        ]);
+
+        $this->actingAs($this->admin())
+            ->getJson('/api/admin/chatbot/documents/status')
+            ->assertOk()
+            ->assertJsonPath('queue.stalled', true)
+            ->assertJsonPath('queue.pending', 1)
+            ->assertJsonPath('queue.working', false);
+    }
+
+    public function test_pekerjaan_yang_sedang_dikerjakan_tidak_dianggap_macet(): void
+    {
+        config(['queue.default' => 'database']);
+
+        DB::table('jobs')->insert([
+            'queue' => config('chatbot.extraction.queue'),
+            'payload' => '{}',
+            'attempts' => 1,
+            'reserved_at' => time(),      // ada pekerja yang memegangnya
+            'available_at' => time(),
+            'created_at' => time() - 600,
+        ]);
+
+        $this->actingAs($this->admin())
+            ->getJson('/api/admin/chatbot/documents/status')
+            ->assertOk()
+            ->assertJsonPath('queue.stalled', false)
+            ->assertJsonPath('queue.working', true);
+    }
+
+    public function test_antrean_baru_belum_dianggap_macet(): void
+    {
+        // Baru saja diantre — wajar belum tersentuh; jangan langsung menakuti admin.
+        config(['queue.default' => 'database']);
+
+        DB::table('jobs')->insert([
+            'queue' => config('chatbot.extraction.queue'),
+            'payload' => '{}',
+            'attempts' => 0,
+            'reserved_at' => null,
+            'available_at' => time(),
+            'created_at' => time(),
+        ]);
+
+        $this->actingAs($this->admin())
+            ->getJson('/api/admin/chatbot/documents/status')
+            ->assertOk()
+            ->assertJsonPath('queue.stalled', false);
+    }
+
+    public function test_pekerjaan_yang_ditinggal_pekerja_mati_terdeteksi_macet(): void
+    {
+        // Pekerja yang mati kehabisan memori meninggalkan pekerjaan tetap
+        // "reserved". Tanpa pemeriksaan ini konsol mengira masih ada yang
+        // bekerja, padahal antreannya diam sampai retry_after lewat.
+        config(['queue.default' => 'database']);
+
+        DB::table('jobs')->insert([
+            'queue' => config('chatbot.extraction.queue'),
+            'payload' => '{}',
+            'attempts' => 1,
+            // Dipegang jauh lebih lama daripada batas waktu pekerjaannya.
+            'reserved_at' => time() - ((int) config('chatbot.extraction.timeout') + 600),
+            'available_at' => time(),
+            'created_at' => time() - 3600,
+        ]);
+
+        $this->actingAs($this->admin())
+            ->getJson('/api/admin/chatbot/documents/status')
+            ->assertOk()
+            ->assertJsonPath('queue.orphaned', 1)
+            ->assertJsonPath('queue.working', false)
+            ->assertJsonPath('queue.stalled', true);
+    }
+
+    public function test_retry_after_antrean_melebihi_timeout_ekstraksi(): void
+    {
+        // Bila retry_after < timeout, antrean melepas pekerjaan yang MASIH
+        // berjalan lalu menjalankannya ulang — satu PDF di-OCR dua kali.
+        $this->assertGreaterThan(
+            (int) config('chatbot.extraction.timeout'),
+            (int) config('queue.connections.database.retry_after'),
+        );
     }
 
     public function test_dokumen_besar_tersimpan_utuh_melewati_batas_text_lama(): void
@@ -413,8 +598,17 @@ class DocumentExtractionTest extends TestCase
         $prompt = app(ChatbotService::class)
             ->buildSystemPrompt(User::factory()->create(['role' => 'staff']));
 
+        // Yang dibatasi anggaran adalah blok <KONTEKS>; instruksi dasar
+        // panjangnya tetap dan tidak ikut dihitung.
+        //
+        // Diambil dari kemunculan TERAKHIR: teks aturan menyebut <KONTEKS>
+        // beberapa kali, jadi pencocokan dari yang pertama akan ikut menyeret
+        // seluruh instruksi dasar.
+        $konteks = substr($prompt, (int) strrpos($prompt, '<KONTEKS>'));
+
+        $this->assertStringStartsWith('<KONTEKS>', $konteks);
         // Tetap dalam orde anggaran, bukan gabungan seluruh 26.000+ karakter.
-        $this->assertLessThan(9000, mb_strlen($prompt));
+        $this->assertLessThan(9000, mb_strlen($konteks));
 
         // Pemangkasan tidak boleh bocor ke pengguna — pemberitahuannya ke log admin.
         $this->assertStringNotContainsString('batas ukuran prompt', $prompt);

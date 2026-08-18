@@ -111,17 +111,26 @@ body.page-monitor {
     box-shadow: var(--sh-bar);
 }
 
+/* Lencana logo. Berkas SVG-nya sudah memuat latar sendiri, jadi tidak ada
+   gradien di sini — hanya pemotongan sudut dan bayangan agar menyatu dengan
+   header biru. */
 .page-console .brand .dot,
 .page-monitor .brand .dot {
     width: 34px;
     height: 34px;
     flex: 0 0 auto;
     border-radius: 10px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    background: var(--grad-sky);
-    box-shadow: 0 4px 14px rgba(95, 175, 240, .35);
+    overflow: hidden;
+    box-shadow: 0 4px 14px rgba(10, 42, 85, .3);
+}
+
+.page-console .brand .dot img,
+.page-monitor .brand .dot img,
+.page-login .brand .dot img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
 }
 
 /* Perpindahan antar halaman admin — mengikuti pola segmented control
@@ -1303,10 +1312,10 @@ body.page-login {
 }
 
 /* Lencana emas — satu-satunya aksen 10% di halaman ini. */
+/* Lencana emas diganti logo Ethoz; SVG-nya sudah membawa latar sendiri. */
 .page-login .brand .dot {
-    width:38px;height:38px;border-radius:11px;display:flex;align-items:center;
-    justify-content:center;background:linear-gradient(135deg,#F6D256,#E9B41C);
-    color:var(--gold-ink);font-size:19px
+    width:38px;height:38px;border-radius:11px;overflow:hidden;
+    box-shadow:0 4px 14px rgba(10,42,85,.22)
 }
 
 .page-login .brand h1 {
@@ -1430,4 +1439,27 @@ body.page-console,
 body.page-monitor,
 body.page-login {
     line-height: normal;
+}
+
+/* ── 10. Peringatan antrean macet ───────────────────────────────────
+   Muncul di kartu Basis Pengetahuan saat ada dokumen menunggu tetapi tidak
+   ada pekerja antrean yang memprosesnya. Memakai warna status "warning",
+   bukan emas merek, supaya terbaca sebagai peringatan. */
+.page-console .queue-warning {
+    margin-top: 12px;
+    padding: 11px 13px;
+    border-radius: 11px;
+    background: #FBF4DC;
+    border: 1px solid #EBD48A;
+    color: #6B5200;
+    font-size: 12.5px;
+    line-height: 1.5;
+}
+
+.page-console .queue-warning code {
+    padding: 1px 6px;
+    border-radius: 5px;
+    background: rgba(107, 82, 0, .12);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
 }

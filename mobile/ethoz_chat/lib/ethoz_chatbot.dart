@@ -19,6 +19,7 @@ import 'package:flutter/foundation.dart'
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:http/http.dart' as http;
 
 // ── Konfigurasi ──────────────────────────────────────────────────
@@ -138,12 +139,13 @@ class ChatbotService {
     final client = http.Client();
 
     try {
-      final request = http.Request('POST', Uri.parse(EthozChatConfig.streamEndpoint))
-        ..headers.addAll(await _headers())
-        ..body = jsonEncode({
-          'messages': messages.map((m) => m.toJson()).toList(),
-          'conversation_id': ?conversationId,
-        });
+      final request =
+          http.Request('POST', Uri.parse(EthozChatConfig.streamEndpoint))
+            ..headers.addAll(await _headers())
+            ..body = jsonEncode({
+              'messages': messages.map((m) => m.toJson()).toList(),
+              'conversation_id': ?conversationId,
+            });
 
       final http.StreamedResponse res;
       try {
@@ -176,7 +178,9 @@ class ChatbotService {
 
       var event = '';
       await for (final line
-          in res.stream.transform(utf8.decoder).transform(const LineSplitter())) {
+          in res.stream
+              .transform(utf8.decoder)
+              .transform(const LineSplitter())) {
         if (line.startsWith('event:')) {
           event = line.substring(6).trim();
         } else if (line.startsWith('data:')) {
@@ -251,7 +255,9 @@ class ChatbotService {
     try {
       final res = await http
           .post(
-            Uri.parse('${EthozChatConfig.api}/chatbot/messages/$messageId/feedback'),
+            Uri.parse(
+              '${EthozChatConfig.api}/chatbot/messages/$messageId/feedback',
+            ),
             headers: await _headers(),
             body: jsonEncode({'feedback': value}),
           )
@@ -268,18 +274,22 @@ class ChatbotService {
   Future<List<ConversationSummary>> conversations() async {
     try {
       final res = await http
-          .get(Uri.parse('${EthozChatConfig.api}/chatbot/conversations'),
-              headers: await _headers())
+          .get(
+            Uri.parse('${EthozChatConfig.api}/chatbot/conversations'),
+            headers: await _headers(),
+          )
           .timeout(const Duration(seconds: 20));
 
       if (res.statusCode != 200) return const [];
 
       return (jsonDecode(utf8.decode(res.bodyBytes)) as List)
-          .map((r) => ConversationSummary(
-                r['id'] as int,
-                (r['title'] as String?) ?? 'Percakapan',
-                (r['message_count'] as int?) ?? 0,
-              ))
+          .map(
+            (r) => ConversationSummary(
+              r['id'] as int,
+              (r['title'] as String?) ?? 'Percakapan',
+              (r['message_count'] as int?) ?? 0,
+            ),
+          )
           .toList();
     } catch (e) {
       debugPrint('[EthozChat] gagal memuat riwayat: $e');
@@ -291,20 +301,25 @@ class ChatbotService {
   Future<List<ChatMessage>> conversation(int id) async {
     try {
       final res = await http
-          .get(Uri.parse('${EthozChatConfig.api}/chatbot/conversations/$id'),
-              headers: await _headers())
+          .get(
+            Uri.parse('${EthozChatConfig.api}/chatbot/conversations/$id'),
+            headers: await _headers(),
+          )
           .timeout(const Duration(seconds: 20));
 
       if (res.statusCode != 200) return const [];
 
-      final data = jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
+      final data =
+          jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
 
       return (data['messages'] as List)
-          .map((m) => ChatMessage(
-                m['role'] as String,
-                m['content'] as String,
-                id: m['id'] as int?,
-              ))
+          .map(
+            (m) => ChatMessage(
+              m['role'] as String,
+              m['content'] as String,
+              id: m['id'] as int?,
+            ),
+          )
           .toList();
     } catch (e) {
       debugPrint('[EthozChat] gagal membuka percakapan: $e');
@@ -341,6 +356,52 @@ class Ez {
   static const goldInk = Color(0xFF3E2E00);
 }
 
+// ── Logo Ethoz ───────────────────────────────────────────────────
+/// Lencana logo Ethoz.
+///
+/// Berkas SVG-nya sudah memuat latar dan sudut membulat sendiri, jadi di sini
+/// tidak ada gradien tambahan — cukup dipotong mengikuti radius dan diberi
+/// bayangan agar tetap menyatu dengan header biru.
+class EthozLogo extends StatelessWidget {
+  final double size;
+  final double radius;
+  final double glow;
+
+  const EthozLogo({
+    super.key,
+    required this.size,
+    required this.radius,
+    this.glow = 14,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(radius),
+        boxShadow: [
+          BoxShadow(
+            color: Ez.navy.withValues(alpha: .28),
+            blurRadius: glow,
+            offset: Offset(0, glow / 3.5),
+          ),
+        ],
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(radius),
+        child: SvgPicture.asset(
+          'assets/logo.svg',
+          width: size,
+          height: size,
+          fit: BoxFit.cover,
+        ),
+      ),
+    );
+  }
+}
+
 // ── Layar chat ───────────────────────────────────────────────────
 class EthozChatbotScreen extends StatefulWidget {
   /// Biarkan null untuk memakai ChatbotService asli (memanggil backend).
@@ -375,8 +436,8 @@ class _EthozChatbotScreenState extends State<EthozChatbotScreen> {
   static const _chips = [
     'Berapa hak cuti tahunan?',
     'Cara ajukan izin sakit?',
-    'Kapan e-slip terbit?',
-    'Struktur organisasi',
+    'Bagaimana kalau lupa absen?',
+    'Jobdesc posisi jabatan saya',
   ];
 
   @override
@@ -443,55 +504,68 @@ class _EthozChatbotScreenState extends State<EthozChatbotScreen> {
           index = _messages.length - 1;
           _receiving = true;
         } else {
-          _messages[index] =
-              _messages[index].copyWith(content: _messages[index].content + piece);
+          _messages[index] = _messages[index].copyWith(
+            content: _messages[index].content + piece,
+          );
         }
       });
       _scrollToEnd();
     }
 
-    _sub = _service.stream(history, conversationId: _conversationId).listen(
-      (chunk) {
-        switch (chunk.type) {
-          case 'meta':
-            _conversationId = (chunk.data['conversation_id'] as int?) ?? _conversationId;
-            final id = chunk.data['message_id'] as int?;
-            if (id != null && index >= 0) {
-              setState(() => _messages[index] = _messages[index].copyWith(id: id));
-            } else if (id != null) {
-              // Simpan untuk dipasang saat gelembung dibuat.
-              _pendingMessageId = id;
+    _sub = _service
+        .stream(history, conversationId: _conversationId)
+        .listen(
+          (chunk) {
+            switch (chunk.type) {
+              case 'meta':
+                _conversationId =
+                    (chunk.data['conversation_id'] as int?) ?? _conversationId;
+                final id = chunk.data['message_id'] as int?;
+                if (id != null && index >= 0) {
+                  setState(
+                    () => _messages[index] = _messages[index].copyWith(id: id),
+                  );
+                } else if (id != null) {
+                  // Simpan untuk dipasang saat gelembung dibuat.
+                  _pendingMessageId = id;
+                }
+              case 'delta':
+                appendText(chunk.text);
+                if (_pendingMessageId != null &&
+                    index >= 0 &&
+                    _messages[index].id == null) {
+                  setState(
+                    () => _messages[index] = _messages[index].copyWith(
+                      id: _pendingMessageId,
+                    ),
+                  );
+                  _pendingMessageId = null;
+                }
+              case 'error':
+                final reply = (chunk.data['reply'] as String?) ?? '';
+                if (index < 0 && reply.isNotEmpty) appendText(reply);
+              case 'done':
+                final id = chunk.data['message_id'] as int?;
+                if (id != null && index >= 0 && _messages[index].id == null) {
+                  setState(
+                    () => _messages[index] = _messages[index].copyWith(id: id),
+                  );
+                }
             }
-          case 'delta':
-            appendText(chunk.text);
-            if (_pendingMessageId != null && index >= 0 && _messages[index].id == null) {
-              setState(() =>
-                  _messages[index] = _messages[index].copyWith(id: _pendingMessageId));
-              _pendingMessageId = null;
+          },
+          onError: (Object e) async {
+            debugPrint('[EthozChat] aliran gagal: $e');
+            // Belum ada teks sama sekali → coba jalur biasa (SSE bisa diblokir proxy).
+            if (index < 0) {
+              await _fallback(history, e);
             }
-          case 'error':
-            final reply = (chunk.data['reply'] as String?) ?? '';
-            if (index < 0 && reply.isNotEmpty) appendText(reply);
-          case 'done':
-            final id = chunk.data['message_id'] as int?;
-            if (id != null && index >= 0 && _messages[index].id == null) {
-              setState(() => _messages[index] = _messages[index].copyWith(id: id));
-            }
-        }
-      },
-      onError: (Object e) async {
-        debugPrint('[EthozChat] aliran gagal: $e');
-        // Belum ada teks sama sekali → coba jalur biasa (SSE bisa diblokir proxy).
-        if (index < 0) {
-          await _fallback(history, e);
-        }
-        if (!completer.isCompleted) completer.complete();
-      },
-      onDone: () {
-        if (!completer.isCompleted) completer.complete();
-      },
-      cancelOnError: true,
-    );
+            if (!completer.isCompleted) completer.complete();
+          },
+          onDone: () {
+            if (!completer.isCompleted) completer.complete();
+          },
+          cancelOnError: true,
+        );
 
     await completer.future;
 
@@ -508,19 +582,24 @@ class _EthozChatbotScreenState extends State<EthozChatbotScreen> {
 
   Future<void> _fallback(List<ChatMessage> history, Object streamError) async {
     try {
-      final reply = await _service.send(history, conversationId: _conversationId);
+      final reply = await _service.send(
+        history,
+        conversationId: _conversationId,
+      );
       if (!mounted) return;
       setState(() {
         _conversationId = reply.conversationId ?? _conversationId;
-        _messages.add(ChatMessage('assistant', reply.text, id: reply.messageId));
+        _messages.add(
+          ChatMessage('assistant', reply.text, id: reply.messageId),
+        );
       });
     } catch (e) {
       if (!mounted) return;
       final message = e is ChatbotException
           ? e.userMessage
           : (streamError is ChatbotException
-              ? streamError.userMessage
-              : 'Maaf, koneksi ke asisten sedang bermasalah. Coba lagi sebentar.');
+                ? streamError.userMessage
+                : 'Maaf, koneksi ke asisten sedang bermasalah. Coba lagi sebentar.');
       setState(() => _messages.add(ChatMessage('assistant', message)));
     }
   }
@@ -613,23 +692,16 @@ class _EthozChatbotScreenState extends State<EthozChatbotScreen> {
         ),
         borderRadius: BorderRadius.vertical(bottom: Radius.circular(22)),
         boxShadow: [
-          BoxShadow(color: Color(0x330A2A55), blurRadius: 18, offset: Offset(0, 6)),
+          BoxShadow(
+            color: Color(0x330A2A55),
+            blurRadius: 18,
+            offset: Offset(0, 6),
+          ),
         ],
       ),
       child: Row(
         children: [
-          Container(
-            width: 40,
-            height: 40,
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(13),
-              gradient: const LinearGradient(colors: [Ez.sky, Ez.accent]),
-              boxShadow: const [
-                BoxShadow(color: Color(0x595FAFF0), blurRadius: 14, offset: Offset(0, 4)),
-              ],
-            ),
-            child: const Icon(Icons.auto_awesome, color: Ez.navy, size: 20),
-          ),
+          const EthozLogo(size: 40, radius: 13),
           const SizedBox(width: 11),
           Expanded(
             child: Column(
@@ -655,7 +727,10 @@ class _EthozChatbotScreenState extends State<EthozChatbotScreen> {
                         color: Ez.gold,
                         shape: BoxShape.circle,
                         boxShadow: [
-                          BoxShadow(color: Ez.gold.withValues(alpha: .8), blurRadius: 7),
+                          BoxShadow(
+                            color: Ez.gold.withValues(alpha: .8),
+                            blurRadius: 7,
+                          ),
                         ],
                       ),
                     ),
@@ -699,7 +774,9 @@ class _EthozChatbotScreenState extends State<EthozChatbotScreen> {
         opacity: onTap == null ? .4 : 1,
         child: Material(
           color: Colors.white.withValues(alpha: .16),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(11),
+          ),
           child: InkWell(
             borderRadius: BorderRadius.circular(11),
             onTap: onTap,
@@ -719,25 +796,16 @@ class _EthozChatbotScreenState extends State<EthozChatbotScreen> {
     return ListView(
       padding: const EdgeInsets.fromLTRB(20, 34, 20, 16),
       children: [
-        Center(
-          child: Container(
-            width: 62,
-            height: 62,
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(20),
-              gradient: const LinearGradient(colors: [Ez.sky, Ez.accent]),
-              boxShadow: const [
-                BoxShadow(color: Color(0x445FAFF0), blurRadius: 22, offset: Offset(0, 8)),
-              ],
-            ),
-            child: const Icon(Icons.auto_awesome, color: Colors.white, size: 29),
-          ),
-        ),
+        const Center(child: EthozLogo(size: 62, radius: 20, glow: 22)),
         const SizedBox(height: 18),
         const Text(
           'Halo, saya Ethoz Chat',
           textAlign: TextAlign.center,
-          style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600, color: Ez.navy),
+          style: TextStyle(
+            fontSize: 20,
+            fontWeight: FontWeight.w600,
+            color: Ez.navy,
+          ),
         ),
         const SizedBox(height: 7),
         const Text(
@@ -774,7 +842,11 @@ class _EthozChatbotScreenState extends State<EthozChatbotScreen> {
                     style: const TextStyle(fontSize: 13.5, color: Ez.ink),
                   ),
                 ),
-                const Icon(Icons.arrow_outward_rounded, size: 16, color: Ez.accent),
+                const Icon(
+                  Icons.arrow_outward_rounded,
+                  size: 16,
+                  color: Ez.accent,
+                ),
               ],
             ),
           ),
@@ -806,14 +878,17 @@ class _EthozChatbotScreenState extends State<EthozChatbotScreen> {
           maxWidth: MediaQuery.of(context).size.width * (bot ? 0.92 : 0.80),
         ),
         child: Column(
-          crossAxisAlignment:
-              bot ? CrossAxisAlignment.start : CrossAxisAlignment.end,
+          crossAxisAlignment: bot
+              ? CrossAxisAlignment.start
+              : CrossAxisAlignment.end,
           children: [
             Container(
               margin: EdgeInsets.only(bottom: bot ? 4 : 14),
               padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 11),
               decoration: BoxDecoration(
-                gradient: bot ? null : const LinearGradient(colors: [Ez.accent, Ez.blue]),
+                gradient: bot
+                    ? null
+                    : const LinearGradient(colors: [Ez.accent, Ez.blue]),
                 color: bot ? Colors.white : null,
                 border: bot ? Border.all(color: Ez.line) : null,
                 borderRadius: BorderRadius.only(
@@ -874,9 +949,21 @@ class _EthozChatbotScreenState extends State<EthozChatbotScreen> {
           color: Ez.soft,
           borderRadius: BorderRadius.circular(8),
         ),
-        h1: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: Ez.navy),
-        h2: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: Ez.navy),
-        h3: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: Ez.navy),
+        h1: const TextStyle(
+          fontSize: 17,
+          fontWeight: FontWeight.w700,
+          color: Ez.navy,
+        ),
+        h2: const TextStyle(
+          fontSize: 16,
+          fontWeight: FontWeight.w700,
+          color: Ez.navy,
+        ),
+        h3: const TextStyle(
+          fontSize: 15,
+          fontWeight: FontWeight.w600,
+          color: Ez.navy,
+        ),
         blockSpacing: 9,
       ),
     );
@@ -941,7 +1028,9 @@ class _EthozChatbotScreenState extends State<EthozChatbotScreen> {
               Padding(
                 padding: const EdgeInsets.only(left: 6),
                 child: Text(
-                  rated == 'up' ? 'Terima kasih atas masukannya' : 'Masukan terkirim',
+                  rated == 'up'
+                      ? 'Terima kasih atas masukannya'
+                      : 'Masukan terkirim',
                   style: const TextStyle(fontSize: 11.5, color: Ez.muted),
                 ),
               ),
@@ -1020,12 +1109,16 @@ class _EthozChatbotScreenState extends State<EthozChatbotScreen> {
               maxLines: 5,
               style: const TextStyle(fontSize: 14.5, color: Ez.ink),
               decoration: InputDecoration(
-                hintText: _busy ? 'Menunggu jawaban…' : 'Tulis pertanyaan Anda…',
+                hintText: _busy
+                    ? 'Menunggu jawaban…'
+                    : 'Tulis pertanyaan Anda…',
                 hintStyle: const TextStyle(color: Ez.muted, fontSize: 14),
                 filled: true,
                 fillColor: const Color(0xFFFBFCFE),
-                contentPadding:
-                    const EdgeInsets.symmetric(horizontal: 15, vertical: 13),
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 15,
+                  vertical: 13,
+                ),
                 enabledBorder: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(15),
                   borderSide: const BorderSide(color: Color(0xFFDFE6EF)),
@@ -1062,10 +1155,18 @@ class _EthozChatbotScreenState extends State<EthozChatbotScreen> {
             borderRadius: BorderRadius.circular(15),
             gradient: const LinearGradient(colors: [Ez.goldLight, Ez.goldDeep]),
             boxShadow: const [
-              BoxShadow(color: Color(0x59E9B41C), blurRadius: 12, offset: Offset(0, 4)),
+              BoxShadow(
+                color: Color(0x59E9B41C),
+                blurRadius: 12,
+                offset: Offset(0, 4),
+              ),
             ],
           ),
-          child: const Icon(Icons.arrow_upward_rounded, color: Ez.goldInk, size: 22),
+          child: const Icon(
+            Icons.arrow_upward_rounded,
+            color: Ez.goldInk,
+            size: 22,
+          ),
         ),
       ),
     );
@@ -1125,7 +1226,11 @@ class _HistorySheet extends StatelessWidget {
           const SizedBox(height: 16),
           const Text(
             'Riwayat percakapan',
-            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: Ez.navy),
+            style: TextStyle(
+              fontSize: 16,
+              fontWeight: FontWeight.w600,
+              color: Ez.navy,
+            ),
           ),
           const SizedBox(height: 12),
           if (items.isEmpty)
@@ -1151,8 +1256,10 @@ class _HistorySheet extends StatelessWidget {
                       borderRadius: BorderRadius.circular(13),
                       onTap: () => onPick(c.id),
                       child: Padding(
-                        padding:
-                            const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 13,
+                        ),
                         child: Text(
                           c.title,
                           maxLines: 1,

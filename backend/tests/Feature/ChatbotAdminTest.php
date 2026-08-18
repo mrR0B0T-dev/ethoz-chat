@@ -234,8 +234,10 @@ class ChatbotAdminTest extends TestCase
         $prompt = app(ChatbotService::class)
             ->buildSystemPrompt(User::factory()->create(['role' => 'staff']));
 
-        $this->assertStringContainsString('[sop-lembur]', $prompt);
+        // Isinya masuk; namanya sengaja tidak — jawaban dikelompokkan per
+        // Perihal, dan nama berkas tidak pernah dikirim ke model.
         $this->assertStringContainsString('Lembur wajib disetujui manager.', $prompt);
+        $this->assertStringNotContainsString('sop-lembur', $prompt);
     }
 
     public function test_pratinjau_menampilkan_system_prompt_sesuai_peran(): void
@@ -249,7 +251,6 @@ class ChatbotAdminTest extends TestCase
             ->assertOk()
             ->json('prompt');
 
-        $this->assertStringContainsString('Staff/Pegawai', $staffPrompt);
         $this->assertStringContainsString('Cuti 12 hari.', $staffPrompt);
         $this->assertStringNotContainsString('Struktur gaji internal.', $staffPrompt);
 
@@ -315,9 +316,9 @@ class ChatbotAdminTest extends TestCase
         $prompt = app(ChatbotService::class)
             ->buildSystemPrompt(User::factory()->create(['role' => 'staff']));
 
-        $this->assertStringContainsString('Tidak ada bahan untuk pertanyaan ini', $prompt);
-        // Penanda lama menyebut "peran ini", yang sempat ditiru model menjadi
-        // keterangan hak akses di dalam jawaban ke pegawai.
-        $this->assertStringNotContainsString('tersedia untuk peran ini', $prompt);
+        // Tidak ada dokumen yang boleh diakses peran ini => blok konteks kosong,
+        // dan Aturan 6 yang mengambil alih.
+        $this->assertStringContainsString("<KONTEKS>\n</KONTEKS>", $prompt);
+        $this->assertStringNotContainsString('rahasia', $prompt);
     }
 }

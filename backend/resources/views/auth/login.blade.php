@@ -10,7 +10,9 @@
   <form class="card" method="POST" action="{{ route('login.attempt') }}">
     @csrf
     <div class="brand">
-      <div class="dot">✦</div>
+      <div class="dot">
+        <img src="{{ asset('favicon.svg') }}" alt="Logo Ethoz" width="38" height="38">
+      </div>
       <div>
         <h1>Ethoz Chat</h1>
         <small>Masuk untuk membuka konsol admin</small>

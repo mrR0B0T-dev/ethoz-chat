@@ -663,15 +663,48 @@ Hanya entri `done` yang boleh ikut ke prompt — lihat `ChatbotKnowledge::ready(
 yang dipakai `ChatbotService`. Entri yang masih diproses belum punya isi, dan
 entri gagal hanya memuat alasan kegagalan; keduanya tidak boleh sampai ke model.
 
-**Wajib dijalankan di server:**
+**Pekerja antrean menyala sendiri.** Tidak ada langkah manual: begitu ada
+dokumen diunggah, aplikasi menjalankan `queue:work --stop-when-empty` sebagai
+proses terpisah, dan proses itu berhenti sendiri ketika antrean habis.
+
+```
+unggah  ──►  entri "queued" + job di antrean
+             └─ QueueRunner::ensure()  ──►  spawn queue:work --stop-when-empty
+                                            └─ selesai  ──►  proses keluar
+```
+
+Dua titik pemanggilan, supaya tidak ada pekerjaan yang tertinggal:
+
+1. setelah unggahan mengantrekan pekerjaan;
+2. setiap kali konsol menanyakan status — jaring pengaman bila pekerja
+   sebelumnya sudah berhenti tepat sebelum unggahan berikutnya masuk.
+
+Beberapa unggahan sekaligus hanya memicu **satu** proses
+(`CHATBOT_AUTO_WORKER_WINDOW`, bawaan 15 detik), karena satu pekerja menguras
+seluruh antrean.
+
+> Prosesnya sengaja tidak memakai Symfony `Process`: destruktornya
+> menghentikan proses anak begitu objeknya dibuang, sehingga pekerja ikut mati
+> saat permintaan HTTP selesai. Yang dipakai `start /B` (Windows) dan
+> `… &` (Unix) agar benar-benar terlepas.
+
+**Di produksi dengan supervisor/systemd**, matikan agar tidak ada dua pihak
+yang menyalakan proses:
+
+```env
+CHATBOT_AUTO_WORKER=false
+```
+
+lalu jalankan pekerja seperti biasa:
 
 ```bash
-php artisan queue:work            # atau supervisor/systemd di produksi
+php artisan queue:work            # dijaga supervisor/systemd
 composer dev                      # lokal: server + queue + log + vite sekaligus
 ```
 
-Tanpa worker, dokumen berhenti di status "Antre" — sengaja terlihat di konsol
-admin, bukan gagal diam-diam.
+Bila pekerja otomatis gagal dijalankan (mis. `exec`/`popen` dimatikan hosting),
+kegagalannya dicatat di log dan dokumen tetap terlihat "Antre" di konsol
+lengkap dengan peringatannya — bukan gagal diam-diam.
 
 Konsol admin (`chatbot.blade.php`) memantau lewat
 `GET /admin/chatbot/documents/status` selagi masih ada entri `queued`/
@@ -682,6 +715,45 @@ otomatis kembali berstatus `done`.
 Setelan antreannya di `config/chatbot.php` → `extraction`
 (`CHATBOT_EXTRACT_QUEUE`, `CHATBOT_EXTRACT_TRIES`, `CHATBOT_EXTRACT_TIMEOUT`)
 dan `uploads` (`CHATBOT_UPLOAD_DISK`, `CHATBOT_UPLOAD_DIR`).
+
+#### Peringatan "antrean tidak berjalan"
+
+Konsol kini tidak lagi memutar spinner tanpa batas. Endpoint status ikut
+mengembalikan kesehatan antrean, dan kartu Basis Pengetahuan memunculkan
+peringatan bila:
+
+- ada pekerjaan menunggu, tidak ada yang mengambilnya, dan yang tertua sudah
+  lewat `CHATBOT_EXTRACT_STALLED_AFTER` (bawaan 60 detik); **atau**
+- ada pekerjaan yang "dipegang" lebih lama daripada `CHATBOT_EXTRACT_TIMEOUT` —
+  tanda pekerjanya mati di tengah jalan.
+
+#### `retry_after` harus lebih besar daripada timeout
+
+`queue.connections.database.retry_after` diturunkan dari
+`CHATBOT_EXTRACT_TIMEOUT + 60`. Jangan menyetelnya lebih kecil daripada timeout:
+antrean akan menganggap pekerjaan yang **masih berjalan** sudah macet lalu
+melepasnya untuk dikerjakan ulang, sehingga satu PDF pindai di-OCR dua kali
+sekaligus.
+
+Konsekuensinya, pekerja yang mati mendadak membuat pekerjaannya terkunci sampai
+`retry_after` lewat. Untuk melepasnya segera:
+
+```bash
+php artisan tinker --execute="DB::table('jobs')->whereNotNull('reserved_at')->update(['reserved_at' => null]);"
+```
+
+#### Memori pembacaan PDF
+
+`smalot/pdfparser` secara bawaan **menahan seluruh isi gambar di memori** dan
+membiarkan aliran terkompresi mengembang tanpa batas. Pada PDF hasil pindai,
+itu menghabiskan `memory_limit` dan mematikan pekerja antrean dengan galat
+fatal yang tidak bisa ditangkap `try/catch`.
+
+`DocumentTextExtractor` karena itu selalu membaca PDF dengan
+`setRetainImageContent(false)` (isi gambar tidak dipakai untuk mengambil teks —
+halaman pindai ditangani OCR lewat perasteran tersendiri) dan
+`setDecodeMemoryLimit(CHATBOT_PDF_DECODE_MEMORY)`. Dokumen 646 halaman yang
+sebelumnya menghabiskan 512 MB kini selesai pada puncak ±100 MB.
 
 ---
 

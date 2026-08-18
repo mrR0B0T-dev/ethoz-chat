@@ -3,6 +3,10 @@
 // Prasyarat pubspec.yaml:
 //   dependencies:
 //     http: ^1.2.0
+//     flutter_svg: ^2.3.0
+//   flutter:
+//     assets:
+//       - assets/logo.svg      <- salin dari backend/public/favicon.svg
 //
 // Cara pakai: tampilkan `const EthozChatbotScreen()` sebagai satu halaman
 // (mis. menu "Asisten" di Ethoz). Chat memanggil backend Laravel dan memakai
@@ -10,6 +14,7 @@
 
 import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:http/http.dart' as http;
 
 // ── Konfigurasi ──────────────────────────────────────────────────
@@ -196,14 +201,11 @@ class _EthozChatbotScreenState extends State<EthozChatbotScreen> {
       ),
       child: Row(
         children: [
-          Container(
-            width: 42,
-            height: 42,
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(13),
-              gradient: const LinearGradient(colors: [Ez.sky, Ez.accent]),
-            ),
-            child: const Icon(Icons.auto_awesome, color: Ez.navy, size: 22),
+          // Logo Ethoz. Berkas SVG-nya sudah memuat latar dan sudut membulat
+          // sendiri, jadi cukup dipotong mengikuti radius tanpa gradien.
+          ClipRRect(
+            borderRadius: BorderRadius.circular(13),
+            child: SvgPicture.asset('assets/logo.svg', width: 42, height: 42),
           ),
           const SizedBox(width: 12),
           Column(
