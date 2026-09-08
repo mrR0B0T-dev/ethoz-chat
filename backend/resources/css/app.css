@@ -43,12 +43,17 @@
     --sky: #5FAFF0;
     --gold: #F2C230;
     --gold-dk: #DCA916;
+    /* Ujung gradien emas. Dulu tertulis lepas di dalam --grad-gold, sehingga
+       tidak punya nama — padahal layar Flutter menamainya goldLight/goldDeep.
+       Diberi nama supaya kedua permukaan menyebut warna yang sama. */
+    --gold-lt: #F6D256;
+    --gold-dp: #E9B41C;
     --gold-ink: #3E2E00;
     --danger: #C0554F;
     --grad-brand: linear-gradient(120deg, #0A2A55 0%, #1257A8 60%, #1B6FD8 100%);
     --grad-accent: linear-gradient(135deg, #2E8AE8, #1257A8);
     --grad-sky: linear-gradient(135deg, #5FAFF0, #2E8AE8);
-    --grad-gold: linear-gradient(135deg, #F6D256, #E9B41C);
+    --grad-gold: linear-gradient(135deg, var(--gold-lt), var(--gold-dp));
     --r-sm: 9px;
     --r-md: 12px;
     --r-lg: 14px;
@@ -308,14 +313,115 @@ html {
     transition: all .15s var(--ease);
 }
 
-/* ── Kartu & tipografi ─────────────────────────────────────── */
-.page-console .wrap {
-    max-width: 780px;
-    margin: 24px auto 0;
+/* ── Kerangka dasbor ───────────────────────────────────────────
+   Dulu konsol adalah satu kolom 780px: pada layar lebar dua pertiga
+   ruangnya kosong, dan Basis Pengetahuan — panel yang paling banyak
+   dipakai — harus digulir melewati tiga kartu pengaturan.
+
+   Sekarang: navigasi bagian yang menetap di kiri, isi sebagai kisi.
+   Susunannya mobile-first — satu kolom dulu, area kisi baru dipasang
+   pada layar lebar — supaya tidak ada aturan yang perlu dibatalkan
+   lagi di breakpoint kecil.
+   ─────────────────────────────────────────────────────────────── */
+.page-console .shell {
+    max-width: 1440px;
+    margin: 20px auto 0;
     padding: 0 16px;
+    display: grid;
+    gap: 20px;
+    align-items: start;
+}
+
+.page-console .side {
+    display: none;
+}
+
+.page-console .side nav {
     display: flex;
     flex-direction: column;
+    gap: 2px;
+}
+
+.page-console .side a {
+    display: block;
+    padding: 9px 12px;
+    border-radius: var(--r-sm);
+    color: var(--muted);
+    font-size: 13.5px;
+    font-weight: 500;
+    text-decoration: none;
+    border-left: 2px solid transparent;
+    transition: all .15s var(--ease);
+}
+
+.page-console .side a:hover {
+    background: var(--soft);
+    color: var(--blue);
+    border-left-color: var(--accent);
+}
+
+.page-console .side .side-h {
+    padding: 0 12px 8px;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: .08em;
+    text-transform: uppercase;
+    color: var(--muted);
+}
+
+/* ── Kartu & tipografi ─────────────────────────────────────── */
+.page-console .wrap {
+    display: grid;
     gap: 16px;
+    align-items: start;
+}
+
+@media (min-width: 1080px) {
+    .page-console .shell {
+        grid-template-columns: 216px minmax(0, 1fr);
+    }
+
+    .page-console .side {
+        display: block;
+        position: sticky;
+        top: 78px;
+        padding: 14px 0;
+        background: #fff;
+        border: 1px solid rgba(10, 42, 85, .06);
+        border-radius: var(--r-xl);
+        box-shadow: var(--sh-card);
+    }
+
+    /* Basis Pengetahuan mendapat kolom utama yang lebih lebar; tiga kartu
+       pengaturan menumpuk di sampingnya, pratinjau melebar penuh. */
+    .page-console .wrap {
+        grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+        grid-template-areas:
+            "kb identitas"
+            "kb batasan"
+            "kb gaya"
+            "pratinjau pratinjau";
+    }
+
+    .page-console .card--kb {
+        grid-area: kb;
+    }
+
+    .page-console .card--identitas {
+        grid-area: identitas;
+    }
+
+    .page-console .card--batasan {
+        grid-area: batasan;
+    }
+
+    .page-console .card--gaya {
+        grid-area: gaya;
+    }
+
+    .page-console .card--pratinjau {
+        grid-area: pratinjau;
+    }
 }
 
 .page-console .card {
@@ -794,7 +900,7 @@ html {
         margin-right: auto
     }
 
-    .page-console .wrap {
+    .page-console .shell {
         margin-top: 16px;
         padding: 0 12px;
     }

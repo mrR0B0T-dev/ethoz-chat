@@ -42,9 +42,23 @@
         </div>
     </header>
 
-    <div class="wrap">
+    <div class="shell">
+        {{-- Navigasi bagian. Tautan jangkar biasa — tidak ada skrip baru,
+             jadi tidak ada perilaku yang bertambah maupun berubah. --}}
+        <aside class="side">
+            <nav aria-label="Bagian konsol">
+                <div class="side-h">Konsol</div>
+                <a href="#sec-identitas">Identitas &amp; Peran</a>
+                <a href="#sec-kb">Basis Pengetahuan</a>
+                <a href="#sec-batasan">Batasan</a>
+                <a href="#sec-gaya">Behaviour &amp; Gaya</a>
+                <a href="#sec-pratinjau">Pratinjau Instruksi</a>
+            </nav>
+        </aside>
+
+        <div class="wrap">
         <!-- Identitas -->
-        <section class="card">
+        <section class="card card--identitas" id="sec-identitas">
             <h2>Identitas &amp; Peran Bot</h2>
             <p class="desc">Nama, perusahaan, dan peran asisten.</p>
             <label class="lbl" for="f_bot_name">Nama asisten</label>
@@ -57,7 +71,7 @@
         </section>
 
         <!-- Basis Pengetahuan -->
-        <section class="card">
+        <section class="card card--kb" id="sec-kb">
             <h2>Basis Pengetahuan</h2>
             <p class="desc">Unggah dokumen (kebijakan, jobdesc, struktur organisasi) atau tambah manual. Atur akses
                 per peran.</p>
@@ -99,7 +113,7 @@
         </section>
 
         <!-- Batasan -->
-        <section class="card">
+        <section class="card card--batasan" id="sec-batasan">
             <h2>Batasan</h2>
             <p class="desc">Aturan main dan pagar pengaman bot. Disimpan bersama tombol Simpan Pengaturan.</p>
             <label class="toggle"><span>Larang mengarang (hanya jawab dari basis pengetahuan)</span>
@@ -126,7 +140,7 @@
         </section>
 
         <!-- Gaya Bahasa -->
-        <section class="card">
+        <section class="card card--gaya" id="sec-gaya">
             <h2>Behaviour &amp; Gaya Bahasa</h2>
             <p class="desc">Kepribadian dan cara bot menjawab. Disimpan bersama tombol Simpan Pengaturan.</p>
             <label class="lbl" for="f_tone">Nada bicara</label>
@@ -152,7 +166,7 @@
         </section>
 
         <!-- Pratinjau -->
-        <section class="card">
+        <section class="card card--pratinjau" id="sec-pratinjau">
             <h2>Pratinjau Instruksi AI</h2>
             <p class="desc">Instruksi yang benar-benar diterima AI, dirakit dari data yang sudah tersimpan.
                 Simpan pengaturan lebih dulu agar perubahan terbaru ikut terlihat.</p>
@@ -167,6 +181,7 @@
             </div>
             <pre class="out idle" id="pvOut">Belum dimuat — pilih peran lalu klik “Muat pratinjau”.</pre>
         </section>
+        </div>
     </div>
 
     <div id="toast" role="status" aria-live="polite"></div>
