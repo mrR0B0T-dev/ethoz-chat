@@ -55,7 +55,7 @@ class EthozChatConfig {
   // ke git). Ini hanya untuk pengembangan lokal — cabut token ini lewat
   // `php artisan tinker` dan hapus barisnya sebelum rilis.
   static const String _devFallbackToken =
-      '3|K2rsam8Tuh3l7O6HzpzuuB28EHjIYTOdmd227jxG4c8da749';
+      '4|Fi5gl3AhPN25t1gLJs45938UHdiJriwVKBDsSEeE42c5a903';
 
   static Future<String?> authToken() async {
     // TODO: sambungkan ke penyimpanan token login Ethoz Anda.
@@ -354,6 +354,42 @@ class Ez {
   static const goldLight = Color(0xFFF6D256);
   static const goldDeep = Color(0xFFE9B41C);
   static const goldInk = Color(0xFF3E2E00);
+
+  // Turunan — isian kolom & bayangan.
+  //
+  // Ditulis sebagai const di sini, bukan navy.withValues(...) di tempat
+  // pemakaian: seluruh pemakainya berada di dalam konteks `const`, dan
+  // withValues() tidak bisa dihitung saat kompilasi. Yang penting nilainya
+  // tidak lagi tercecer sebagai angka lepas di tengah widget.
+  static const field = Color(0xFFFBFCFE); // sama dengan --field di app.css
+  static const shadowNavy = Color(0x330A2A55); // navy 20% — bayangan header
+  static const shadowNavySoft = Color(0x0F0A2A55); // navy 6% — bayangan gelembung
+  static const shadowGold = Color(0x59E9B41C); // goldDeep 35% — tombol kirim
+}
+
+// ── Radius Ethoz ─────────────────────────────────────────────────
+/// Skala sudut membulat, dinamai menurut PERANNYA.
+///
+/// Sebelumnya nilainya tersebar sebagai angka lepas di dalam widget — 11
+/// nilai berbeda di 27 tempat. Penyakitnya sama dengan warna lepas dulu:
+/// tidak ada yang tahu 15 di satu tempat dan 14 di tempat lain disengaja
+/// atau tidak, dan menyelaraskannya dengan kanvas desain berarti memburu
+/// satu per satu.
+///
+/// Angkanya SENGAJA tidak diubah di sini — ini penamaan, bukan penyetelan.
+/// Begitu spesifikasi radius dari kanvas tersedia, cukup ubah di kelas ini.
+class EzRadius {
+  static const sheet = 22.0; // kepala layar & lembar bawah
+  static const bubble = 17.0; // gelembung percakapan
+  static const bubbleTail = 5.0; // sudut ekor gelembung
+  static const field = 15.0; // kolom isian & tombol kirim
+  static const card = 14.0; // kartu
+  static const listItem = 13.0; // baris daftar riwayat
+  static const iconButton = 11.0; // tombol ikon di kepala layar
+  static const codeBlock = 10.0; // blok kode markdown
+  static const quote = 8.0; // kutipan markdown
+  static const tick = 2.0; // penanda tipis
+  static const pill = 999.0; // bulat penuh
 }
 
 // ── Logo Ethoz ───────────────────────────────────────────────────
@@ -690,10 +726,10 @@ class _EthozChatbotScreenState extends State<EthozChatbotScreen> {
           end: Alignment.bottomRight,
           colors: [Ez.navy, Ez.blue, Ez.azure],
         ),
-        borderRadius: BorderRadius.vertical(bottom: Radius.circular(22)),
+        borderRadius: BorderRadius.vertical(bottom: Radius.circular(EzRadius.sheet)),
         boxShadow: [
           BoxShadow(
-            color: Color(0x330A2A55),
+            color: Ez.shadowNavy,
             blurRadius: 18,
             offset: Offset(0, 6),
           ),
@@ -775,10 +811,10 @@ class _EthozChatbotScreenState extends State<EthozChatbotScreen> {
         child: Material(
           color: Colors.white.withValues(alpha: .16),
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(11),
+            borderRadius: BorderRadius.circular(EzRadius.iconButton),
           ),
           child: InkWell(
-            borderRadius: BorderRadius.circular(11),
+            borderRadius: BorderRadius.circular(EzRadius.iconButton),
             onTap: onTap,
             child: SizedBox(
               width: 38,
@@ -824,14 +860,14 @@ class _EthozChatbotScreenState extends State<EthozChatbotScreen> {
       padding: const EdgeInsets.only(bottom: 9),
       child: Material(
         color: Colors.white,
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(EzRadius.card),
         child: InkWell(
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(EzRadius.card),
           onTap: () => _send(text),
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 14),
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(14),
+              borderRadius: BorderRadius.circular(EzRadius.card),
               border: Border.all(color: Ez.line),
             ),
             child: Row(
@@ -892,15 +928,15 @@ class _EthozChatbotScreenState extends State<EthozChatbotScreen> {
                 color: bot ? Colors.white : null,
                 border: bot ? Border.all(color: Ez.line) : null,
                 borderRadius: BorderRadius.only(
-                  topLeft: const Radius.circular(17),
-                  topRight: const Radius.circular(17),
-                  bottomLeft: Radius.circular(bot ? 5 : 17),
-                  bottomRight: Radius.circular(bot ? 17 : 5),
+                  topLeft: const Radius.circular(EzRadius.bubble),
+                  topRight: const Radius.circular(EzRadius.bubble),
+                  bottomLeft: Radius.circular(bot ? EzRadius.bubbleTail : EzRadius.bubble),
+                  bottomRight: Radius.circular(bot ? EzRadius.bubble : EzRadius.bubbleTail),
                 ),
                 boxShadow: bot
                     ? const [
                         BoxShadow(
-                          color: Color(0x0F0A2A55),
+                          color: Ez.shadowNavySoft,
                           blurRadius: 10,
                           offset: Offset(0, 3),
                         ),
@@ -942,12 +978,12 @@ class _EthozChatbotScreenState extends State<EthozChatbotScreen> {
         ),
         codeblockDecoration: BoxDecoration(
           color: Ez.soft,
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(EzRadius.codeBlock),
           border: Border.all(color: Ez.line),
         ),
         blockquoteDecoration: BoxDecoration(
           color: Ez.soft,
-          borderRadius: BorderRadius.circular(8),
+          borderRadius: BorderRadius.circular(EzRadius.quote),
         ),
         h1: const TextStyle(
           fontSize: 17,
@@ -1053,7 +1089,7 @@ class _EthozChatbotScreenState extends State<EthozChatbotScreen> {
     return Tooltip(
       message: tooltip,
       child: InkWell(
-        borderRadius: BorderRadius.circular(999),
+        borderRadius: BorderRadius.circular(EzRadius.pill),
         onTap: onTap,
         child: Padding(
           padding: const EdgeInsets.all(6),
@@ -1077,10 +1113,10 @@ class _EthozChatbotScreenState extends State<EthozChatbotScreen> {
           color: Colors.white,
           border: Border.all(color: Ez.line),
           borderRadius: const BorderRadius.only(
-            topLeft: Radius.circular(17),
-            topRight: Radius.circular(17),
-            bottomLeft: Radius.circular(5),
-            bottomRight: Radius.circular(17),
+            topLeft: Radius.circular(EzRadius.bubble),
+            topRight: Radius.circular(EzRadius.bubble),
+            bottomLeft: Radius.circular(EzRadius.bubbleTail),
+            bottomRight: Radius.circular(EzRadius.bubble),
           ),
         ),
         child: const _TypingDots(),
@@ -1114,21 +1150,21 @@ class _EthozChatbotScreenState extends State<EthozChatbotScreen> {
                     : 'Tulis pertanyaan Anda…',
                 hintStyle: const TextStyle(color: Ez.muted, fontSize: 14),
                 filled: true,
-                fillColor: const Color(0xFFFBFCFE),
+                fillColor: Ez.field,
                 contentPadding: const EdgeInsets.symmetric(
                   horizontal: 15,
                   vertical: 13,
                 ),
                 enabledBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(15),
-                  borderSide: const BorderSide(color: Color(0xFFDFE6EF)),
+                  borderRadius: BorderRadius.circular(EzRadius.field),
+                  borderSide: const BorderSide(color: Ez.line),
                 ),
                 disabledBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(15),
+                  borderRadius: BorderRadius.circular(EzRadius.field),
                   borderSide: const BorderSide(color: Ez.line),
                 ),
                 focusedBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(15),
+                  borderRadius: BorderRadius.circular(EzRadius.field),
                   borderSide: const BorderSide(color: Ez.accent, width: 1.6),
                 ),
               ),
@@ -1152,11 +1188,11 @@ class _EthozChatbotScreenState extends State<EthozChatbotScreen> {
           width: 47,
           height: 47,
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(15),
+            borderRadius: BorderRadius.circular(EzRadius.field),
             gradient: const LinearGradient(colors: [Ez.goldLight, Ez.goldDeep]),
             boxShadow: const [
               BoxShadow(
-                color: Color(0x59E9B41C),
+                color: Ez.shadowGold,
                 blurRadius: 12,
                 offset: Offset(0, 4),
               ),
@@ -1181,7 +1217,7 @@ class _EthozChatbotScreenState extends State<EthozChatbotScreen> {
           width: 47,
           height: 47,
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(15),
+            borderRadius: BorderRadius.circular(EzRadius.field),
             color: Ez.soft,
             border: Border.all(color: Ez.line),
           ),
@@ -1206,7 +1242,7 @@ class _HistorySheet extends StatelessWidget {
       ),
       decoration: const BoxDecoration(
         color: Colors.white,
-        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(EzRadius.sheet)),
       ),
       padding: const EdgeInsets.fromLTRB(18, 12, 18, 22),
       child: Column(
@@ -1219,7 +1255,7 @@ class _HistorySheet extends StatelessWidget {
               height: 4,
               decoration: BoxDecoration(
                 color: Ez.line,
-                borderRadius: BorderRadius.circular(999),
+                borderRadius: BorderRadius.circular(EzRadius.pill),
               ),
             ),
           ),
@@ -1251,9 +1287,9 @@ class _HistorySheet extends StatelessWidget {
                   final c = items[i];
                   return Material(
                     color: Ez.soft,
-                    borderRadius: BorderRadius.circular(13),
+                    borderRadius: BorderRadius.circular(EzRadius.listItem),
                     child: InkWell(
-                      borderRadius: BorderRadius.circular(13),
+                      borderRadius: BorderRadius.circular(EzRadius.listItem),
                       onTap: () => onPick(c.id),
                       child: Padding(
                         padding: const EdgeInsets.symmetric(
@@ -1310,7 +1346,7 @@ class _CaretState extends State<_Caret> with SingleTickerProviderStateMixin {
           margin: const EdgeInsets.only(bottom: 3),
           decoration: BoxDecoration(
             color: on ? Ez.accent : Colors.transparent,
-            borderRadius: BorderRadius.circular(2),
+            borderRadius: BorderRadius.circular(EzRadius.tick),
           ),
         );
       },
