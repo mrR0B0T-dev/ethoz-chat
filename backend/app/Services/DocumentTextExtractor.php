@@ -194,6 +194,69 @@ class DocumentTextExtractor
      * @param  iterable<object>  $elements
      * @param  list<string>  $lines
      */
+    /** Lebar satu tingkat menjorok. */
+    private const INDENT = 3;
+
+    /**
+     * Kedalaman butir daftar yang baru saja dilewati, atau null bila elemen
+     * terakhir bukan butir daftar. Dipakai agar tabel HANYA ikut menjorok
+     * ketika ia memang milik sebuah butir — tabel kop memo yang berdiri
+     * sendiri harus tetap rata kiri.
+     */
+    protected ?int $listDepth = null;
+
+    /** Penghitung butir per kedalaman, untuk menyusun ulang nomornya. */
+    protected array $counters = [];
+
+    protected function indent(int $depth): string
+    {
+        return str_repeat(' ', $depth * self::INDENT);
+    }
+
+    /**
+     * Susun penanda butir menurut kedalamannya.
+     *
+     * Word TIDAK menyimpan nomor butir sebagai teks — nomornya dihasilkan saat
+     * dokumen ditampilkan, dari numbering.xml. Pembaca PhpWord mengembalikan
+     * kedalamannya dengan benar (getDepth), tetapi jenis daftarnya kosong
+     * (getListType tidak terisi), sehingga TIDAK ada cara mengetahui apakah
+     * tingkat tertentu aslinya "II.", "a.", "1." atau bullet.
+     *
+     * Karena itu penanda disusun ulang menurut tingkat, dengan bentuk yang
+     * berbeda di tiap tingkat supaya sub-butir tidak mungkin terbaca sebagai
+     * butir induk:
+     *
+     *     1.  → tingkat 1
+     *        a.  → tingkat 2
+     *           1)  → tingkat 3
+     *              -   → tingkat 4 dan seterusnya
+     *
+     * Konsekuensinya jujur disebut: penomoran aslinya (mis. "II.") tidak
+     * dipertahankan, hanya urutan dan hierarkinya. Yang dicegah di sini adalah
+     * kesalahan yang jauh lebih berbahaya — seluruh tingkat runtuh menjadi "-"
+     * sehingga ketentuan anak terbaca sebagai ketentuan yang berdiri sendiri.
+     */
+    protected function marker(int $depth): string
+    {
+        // Kembali ke tingkat yang lebih dangkal: penghitung yang lebih dalam
+        // dimulai lagi dari satu.
+        foreach (array_keys($this->counters) as $d) {
+            if ($d > $depth) {
+                unset($this->counters[$d]);
+            }
+        }
+
+        $n = ($this->counters[$depth] ?? 0) + 1;
+        $this->counters[$depth] = $n;
+
+        return match ($depth % 4) {
+            0 => $n.'.',
+            1 => chr(ord('a') + ($n - 1) % 26).'.',
+            2 => $n.')',
+            default => '-',
+        };
+    }
+
     protected function render(iterable $elements, array &$lines): void
     {
         foreach ($elements as $el) {
@@ -203,19 +266,17 @@ class DocumentTextExtractor
                 continue;
             }
 
-            if ($el instanceof ListItem) {
-                $text = $this->inline([$el->getTextObject()]);
-                if ($text !== '') {
-                    $lines[] = '- '.$text;
-                }
+            if ($el instanceof ListItem || $el instanceof ListItemRun) {
+                $text = $el instanceof ListItem
+                    ? $this->inline([$el->getTextObject()])
+                    : $this->inline($el->getElements());
 
-                continue;
-            }
+                $depth = max(0, (int) $el->getDepth());
+                // Tabel yang menyusul milik butir ini — ikut menjorok.
+                $this->listDepth = $depth;
 
-            if ($el instanceof ListItemRun) {
-                $text = $this->inline($el->getElements());
                 if ($text !== '') {
-                    $lines[] = '- '.$text;
+                    $lines[] = $this->indent($depth).$this->marker($depth).' '.$text;
                 }
 
                 continue;
@@ -223,6 +284,7 @@ class DocumentTextExtractor
 
             // Satu paragraf = satu baris, walau terdiri dari banyak potongan gaya.
             if ($el instanceof TextRun) {
+                $this->listDepth = null;
                 $text = $this->inline($el->getElements());
                 if ($text !== '') {
                     $lines[] = $text;
@@ -232,6 +294,7 @@ class DocumentTextExtractor
             }
 
             if ($el instanceof Text) {
+                $this->listDepth = null;
                 $text = $this->stringify($el->getText());
                 if ($text !== '') {
                     $lines[] = $text;
@@ -264,6 +327,11 @@ class DocumentTextExtractor
      */
     protected function renderTable(Table $table, array &$lines): void
     {
+        // Diambil SEBELUM isi sel dirender: render() untuk tiap sel menemui
+        // paragraf biasa dan mengosongkan $listDepth, sehingga membacanya
+        // setelah itu selalu menghasilkan rata kiri.
+        $pad = $this->listDepth === null ? '' : $this->indent($this->listDepth + 1);
+
         $rows = [];
 
         foreach ($table->getRows() as $row) {
@@ -288,9 +356,12 @@ class DocumentTextExtractor
             return;
         }
 
-        $lines[] = '[Tabel]';
+        // Tabel pada dokumen memo hampir selalu MILIK butir di atasnya
+        // (mis. rincian "Tahun Pertama / Kedua / Ketiga" di bawah butir cuti).
+        // Tanpa menjorok, tabelnya terbaca sebagai ketentuan tersendiri.
+        $lines[] = $pad.'[Tabel]';
         foreach ($rows as $row) {
-            $lines[] = $row;
+            $lines[] = $pad.$row;
         }
         $lines[] = '';
     }
@@ -572,15 +643,42 @@ class DocumentTextExtractor
 
         return $text;
     }
-
-    /** Normalkan baris dan spasi agar prompt tidak boros token. */
+    /**
+     * Normalkan baris dan spasi agar prompt tidak boros token.
+     *
+     * Menjorok di AWAL baris sengaja dipertahankan: sejak daftar disusun
+     * ulang, spasi itulah yang menyatakan tingkat sebuah ketentuan. Versi
+     * sebelumnya merapatkan semua spasi sekaligus, sehingga hierarki yang
+     * baru saja dipulihkan langsung hilang lagi satu langkah kemudian —
+     * dan sub-butir kembali terbaca sebagai ketentuan yang berdiri sendiri.
+     */
     protected function tidy(string $text): string
     {
-        $text = str_replace(["\r\n", "\r", "\xC2\xA0"], ["\n", "\n", ' '], $text);
-        $text = preg_replace('/[ \t]+/u', ' ', $text) ?? $text;
-        $text = preg_replace('/ *\n */u', "\n", $text) ?? $text;
-        $text = preg_replace('/\n{3,}/u', "\n\n", $text) ?? $text;
+        $text = str_replace(["
+", "
+", "Â "], ["
+", "
+", ' '], $text);
 
-        return trim($text);
+        $lines = explode("
+", $text);
+
+        foreach ($lines as $i => $line) {
+            // Pisahkan menjorok di depan dari isi barisnya; hanya spasi di
+            // TENGAH baris yang dirapatkan.
+            if (preg_match('/^( *)(.*?) *$/u', $line, $m) === 1) {
+                $lines[$i] = $m[1].(preg_replace('/[ 	]+/u', ' ', $m[2]) ?? $m[2]);
+            }
+        }
+
+        $text = implode("
+", $lines);
+        $text = preg_replace('/
+{3,}/u', "
+
+", $text) ?? $text;
+
+        return trim($text, "
+");
     }
 }

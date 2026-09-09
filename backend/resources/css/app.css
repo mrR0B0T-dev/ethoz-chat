@@ -343,7 +343,9 @@ html {
 }
 
 .page-console .side a {
-    display: block;
+    display: flex;
+    align-items: center;
+    gap: 10px;
     padding: 9px 12px;
     border-radius: var(--r-sm);
     color: var(--muted);
@@ -369,6 +371,81 @@ html {
     color: var(--muted);
 }
 
+.page-console .side a svg {
+    width: 17px;
+    height: 17px;
+    flex: 0 0 auto;
+    opacity: .8;
+}
+
+/* Penanda bagian aktif TANPA skrip: :target menandai bagian yang sedang
+   dituju, lalu :has() mengangkatnya ke tautan sisi yang bersangkutan.
+   Tidak ada pendengar peristiwa baru, jadi tidak ada perilaku baru. */
+body:has(#sec-kb:target) .page-console .side a[href="#sec-kb"],
+body:has(#sec-identitas:target) .page-console .side a[href="#sec-identitas"],
+body:has(#sec-batasan:target) .page-console .side a[href="#sec-batasan"],
+body:has(#sec-gaya:target) .page-console .side a[href="#sec-gaya"],
+body:has(#sec-pratinjau:target) .page-console .side a[href="#sec-pratinjau"] {
+    background: var(--soft);
+    color: var(--blue);
+    font-weight: 600;
+    border-left-color: var(--gold);
+}
+
+body:has(#sec-kb:target) .page-console .side a[href="#sec-kb"] svg,
+body:has(#sec-identitas:target) .page-console .side a[href="#sec-identitas"] svg,
+body:has(#sec-batasan:target) .page-console .side a[href="#sec-batasan"] svg,
+body:has(#sec-gaya:target) .page-console .side a[href="#sec-gaya"] svg,
+body:has(#sec-pratinjau:target) .page-console .side a[href="#sec-pratinjau"] svg {
+    opacity: 1;
+}
+
+/* ── Kolom isi ─────────────────────────────────────────────── */
+.page-console .main {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    min-width: 0;
+}
+
+.page-console .page-head h2 {
+    font-family: 'Fredoka', sans-serif;
+    font-weight: 600;
+    font-size: 21px;
+    color: var(--navy);
+    margin: 0;
+}
+
+.page-console .page-head p {
+    margin: 5px 0 0;
+    max-width: 62ch;
+    font-size: 13px;
+    line-height: 1.55;
+    color: var(--muted);
+}
+
+/* Topbar menempel, jadi bagian yang dituju jangkar harus diberi jarak —
+   tanpa ini judulnya tersembunyi di balik bilah biru saat diklik. */
+.page-console .card[id^="sec-"] {
+    scroll-margin-top: 84px;
+}
+
+/* Panel utama diberi bobot lebih: di sinilah pekerjaan sebenarnya terjadi,
+   sedangkan kartu di sampingnya hanya pengaturan sesekali. */
+.page-console .card--kb {
+    position: relative;
+    overflow: hidden;
+    box-shadow: var(--sh-lift);
+}
+
+.page-console .card--kb::after {
+    content: '';
+    position: absolute;
+    inset: 0 0 auto;
+    height: 3px;
+    background: var(--grad-brand);
+}
+
 /* ── Kartu & tipografi ─────────────────────────────────────── */
 .page-console .wrap {
     display: grid;
@@ -392,35 +469,24 @@ html {
         box-shadow: var(--sh-card);
     }
 
-    /* Basis Pengetahuan mendapat kolom utama yang lebih lebar; tiga kartu
-       pengaturan menumpuk di sampingnya, pratinjau melebar penuh. */
+    /* Dua kolom yang mengalir sendiri, bukan area kisi tetap.
+       Pembagiannya menurut TINGGI ISI: tiga kartu pengaturan bersama-sama
+       jauh lebih tinggi daripada Basis Pengetahuan, jadi menaruh ketiganya
+       di kolom sempit menyisakan lubang kosong ratusan piksel di bawah
+       panel utama — persis yang terjadi pada susunan sebelumnya. */
     .page-console .wrap {
-        grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
-        grid-template-areas:
-            "kb identitas"
-            "kb batasan"
-            "kb gaya"
-            "pratinjau pratinjau";
+        grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
     }
 
-    .page-console .card--kb {
-        grid-area: kb;
-    }
-
-    .page-console .card--identitas {
-        grid-area: identitas;
-    }
-
-    .page-console .card--batasan {
-        grid-area: batasan;
-    }
-
-    .page-console .card--gaya {
-        grid-area: gaya;
+    .page-console .col {
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+        min-width: 0;
     }
 
     .page-console .card--pratinjau {
-        grid-area: pratinjau;
+        grid-column: 1 / -1;
     }
 }
 

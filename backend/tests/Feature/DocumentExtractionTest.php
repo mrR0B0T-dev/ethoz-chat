@@ -234,6 +234,83 @@ class DocumentExtractionTest extends TestCase
         $this->assertStringNotContainsString('Gaji x 25%Gaji x 25%', $text);
     }
 
+    /**
+     * Memo bertingkat empat, meniru "Memo Mekanisme Pengambilan Cuti Besar":
+     * PEMBAHASAN > Sebagaimana... > 1./2. > bullet > tabel rincian.
+     */
+    protected function makeHierarkiDocx(): string
+    {
+        Settings::setOutputEscapingEnabled(true);
+
+        $word = new PhpWord;
+        $section = $word->addSection();
+
+        $section->addListItem('PEMBAHASAN', 0);
+        $section->addListItem('Sebagaimana telah disebutkan diatas, dengan ketentuan sebagai berikut:', 1);
+        $section->addListItem('Cuti besar merupakan tambahan hari cuti yang diberikan kepada Pegawai Tetap.', 2);
+        $section->addListItem('Setiap periode 3 (tiga) tahun, Pegawai Tetap berhak mendapatkan tambahan hari cuti selama 15 (lima belas) hari kerja, dengan ketentuan sebagai berikut :', 2);
+        $section->addListItem('Pengambilan cuti dilakukan maksimal 5 (lima) hari kerja setiap tahunnya.', 3);
+
+        $table = $section->addTable();
+        foreach (['Tahun Pertama', 'Tahun Kedua', 'Tahun Ketiga'] as $tahun) {
+            $row = $table->addRow();
+            $row->addCell()->addText($tahun);
+            $row->addCell()->addText(': 5 (lima) hari kerja');
+        }
+
+        $path = tempnam(sys_get_temp_dir(), 'hirarki').'.docx';
+        IOFactory::createWriter($word, 'Word2007')->save($path);
+        $this->temp[] = $path;
+
+        return $path;
+    }
+
+    public function test_tingkat_daftar_dipertahankan_lengkap_dengan_penanda(): void
+    {
+        // Kegagalan yang diperbaiki: SELURUH tingkat runtuh menjadi "-", jadi
+        // "Pengambilan cuti..." — anak dari butir 2 — terbaca sebagai
+        // ketentuan yang setara dengan "PEMBAHASAN".
+        $text = $this->extractor()->extract($this->makeHierarkiDocx(), 'docx');
+
+        $this->assertStringContainsString('1. PEMBAHASAN', $text);
+        $this->assertStringContainsString('   a. Sebagaimana telah disebutkan diatas', $text);
+        $this->assertStringContainsString('      1) Cuti besar merupakan tambahan hari cuti', $text);
+        $this->assertStringContainsString('      2) Setiap periode 3 (tiga) tahun', $text);
+        $this->assertStringContainsString('         - Pengambilan cuti dilakukan maksimal 5 (lima) hari kerja', $text);
+    }
+
+    public function test_penomoran_berlanjut_dan_diulang_menurut_tingkatnya(): void
+    {
+        $text = $this->extractor()->extract($this->makeHierarkiDocx(), 'docx');
+
+        // Dua butir bersaudara di tingkat tiga bernomor berurutan, bukan
+        // dua-duanya "1)".
+        $this->assertMatchesRegularExpression('/^ {6}1\) Cuti besar/m', $text);
+        $this->assertMatchesRegularExpression('/^ {6}2\) Setiap periode/m', $text);
+
+        // Tidak ada lagi baris yang runtuh ke "-" di tingkat satu.
+        $this->assertDoesNotMatchRegularExpression('/^- PEMBAHASAN/m', $text);
+    }
+
+    public function test_tabel_ikut_menjorok_di_bawah_butir_pemiliknya(): void
+    {
+        // Tabel rincian tahun adalah MILIK butir bullet di atasnya. Rata kiri
+        // membuatnya terbaca sebagai ketentuan tersendiri.
+        $text = $this->extractor()->extract($this->makeHierarkiDocx(), 'docx');
+
+        $this->assertMatchesRegularExpression('/^ {12}\[Tabel\]/m', $text);
+        $this->assertMatchesRegularExpression('/^ {12}\| Tahun Pertama \| : 5 \(lima\) hari kerja \|/m', $text);
+    }
+
+    public function test_tabel_yang_bukan_milik_daftar_tetap_rata_kiri(): void
+    {
+        // Kop memo berdiri sendiri — menjorokkannya akan mengarang hierarki
+        // yang tidak ada di dokumen aslinya.
+        $text = $this->extractor()->extract($this->makeMemoDocx(), 'docx');
+
+        $this->assertMatchesRegularExpression('/^\[Tabel\]/m', $text);
+    }
+
     public function test_tabel_word_ikut_terbaca(): void
     {
         // Dulu Table dilewati diam-diam: walker hanya mengikuti getElements(),
@@ -259,7 +336,11 @@ class DocumentExtractionTest extends TestCase
     {
         $text = $this->extractor()->extract($this->makeMemoDocx(), 'docx');
 
-        $this->assertStringContainsString('- Cuti besar diberikan setelah 6 tahun masa kerja.', $text);
+        // Butir tingkat satu kini bernomor, bukan "-": penanda yang berbeda di
+        // tiap tingkat itulah yang mencegah sub-butir terbaca sebagai
+        // ketentuan yang berdiri sendiri.
+        $this->assertStringContainsString('1. Cuti besar diberikan setelah 6 tahun masa kerja.', $text);
+        $this->assertStringContainsString('2. Pengajuan minimal 30 hari sebelumnya.', $text);
     }
 
     public function test_unggah_docx_bertabel_lewat_konsol(): void

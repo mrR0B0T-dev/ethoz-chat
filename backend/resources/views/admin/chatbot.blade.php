@@ -45,127 +45,155 @@
     <div class="shell">
         {{-- Navigasi bagian. Tautan jangkar biasa — tidak ada skrip baru,
              jadi tidak ada perilaku yang bertambah maupun berubah. --}}
+        {{-- Navigasi bagian, dikelompokkan menurut pekerjaan yang sedang
+             dilakukan admin: mengisi pengetahuan, mengatur perilaku, lalu
+             memeriksa hasilnya. Tautan jangkar biasa — tidak ada skrip baru,
+             jadi tidak ada perilaku yang bertambah maupun berubah. --}}
         <aside class="side">
             <nav aria-label="Bagian konsol">
-                <div class="side-h">Konsol</div>
-                <a href="#sec-identitas">Identitas &amp; Peran</a>
-                <a href="#sec-kb">Basis Pengetahuan</a>
-                <a href="#sec-batasan">Batasan</a>
-                <a href="#sec-gaya">Behaviour &amp; Gaya</a>
-                <a href="#sec-pratinjau">Pratinjau Instruksi</a>
+                <div class="side-h">Pengetahuan</div>
+                <a href="#sec-kb">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6.5c0-1.4 3.6-2.5 8-2.5s8 1.1 8 2.5v11c0 1.4-3.6 2.5-8 2.5s-8-1.1-8-2.5z"/><path d="M4 12c0 1.4 3.6 2.5 8 2.5s8-1.1 8-2.5"/></svg>
+                    <span>Basis Pengetahuan</span>
+                </a>
+
+                <div class="side-h">Pengaturan</div>
+                <a href="#sec-identitas">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="3.2"/><path d="M5 20c.8-3.4 3.5-5 7-5s6.2 1.6 7 5"/></svg>
+                    <span>Identitas &amp; Peran</span>
+                </a>
+                <a href="#sec-batasan">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5 19 6v5.5c0 4-2.9 7.4-7 8.9-4.1-1.5-7-4.9-7-8.9V6z"/></svg>
+                    <span>Batasan</span>
+                </a>
+                <a href="#sec-gaya">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12.5c0 3.6-3.6 6.5-8 6.5-1 0-2-.2-2.9-.5L4 20l1.4-3.7C4.5 15.2 4 13.9 4 12.5 4 8.9 7.6 6 12 6s8 2.9 8 6.5z"/></svg>
+                    <span>Behaviour &amp; Gaya</span>
+                </a>
+
+                <div class="side-h">Periksa</div>
+                <a href="#sec-pratinjau">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.6"/></svg>
+                    <span>Pratinjau Instruksi</span>
+                </a>
             </nav>
         </aside>
 
+        <div class="main">
+            <div class="page-head">
+                <h2>Konsol Admin</h2>
+                <p>Atur identitas, basis pengetahuan, dan gaya bahasa asisten — lalu periksa
+                    instruksi yang benar-benar diterima AI.</p>
+            </div>
+
         <div class="wrap">
         <!-- Identitas -->
-        <section class="card card--identitas" id="sec-identitas">
-            <h2>Identitas &amp; Peran Bot</h2>
-            <p class="desc">Nama, perusahaan, dan peran asisten.</p>
-            <label class="lbl" for="f_bot_name">Nama asisten</label>
-            <input class="in" id="f_bot_name" placeholder="Ethoz Chat">
-            <label class="lbl" for="f_company">Perusahaan</label>
-            <input class="in" id="f_company" placeholder="PT Bumi Daya Plaza">
-            <label class="lbl" for="f_role">Peran / deskripsi singkat</label>
-            <textarea class="in" id="f_role" rows="2"
-                placeholder="mis. Asisten HC &amp; informasi perusahaan untuk pegawai PT Bumi Daya Plaza."></textarea>
-        </section>
+            <div class="col">
+            <section class="card card--kb" id="sec-kb">
+                <h2>Basis Pengetahuan</h2>
+                <p class="desc">Unggah dokumen (kebijakan, jobdesc, struktur organisasi) atau tambah manual. Atur akses
+                    per peran.</p>
 
-        <!-- Basis Pengetahuan -->
-        <section class="card card--kb" id="sec-kb">
-            <h2>Basis Pengetahuan</h2>
-            <p class="desc">Unggah dokumen (kebijakan, jobdesc, struktur organisasi) atau tambah manual. Atur akses
-                per peran.</p>
+                <div class="row row--spaced">
+                    <span class="muted small">Akses dokumen yang diunggah:</span>
+                    <select class="in in--auto" id="upScope">
+                        <option value="all">Semua pegawai</option>
+                        <option value="hr">HC saja</option>
+                        <option value="manager">Manager saja</option>
+                        <option value="hr_manager">HC &amp; Manager</option>
+                    </select>
+                </div>
 
-            <div class="row row--spaced">
-                <span class="muted small">Akses dokumen yang diunggah:</span>
-                <select class="in in--auto" id="upScope">
-                    <option value="all">Semua pegawai</option>
-                    <option value="hr">HC saja</option>
-                    <option value="manager">Manager saja</option>
-                    <option value="hr_manager">HC &amp; Manager</option>
+                <input type="file" id="fileInput" accept=".pdf,.docx,.txt,.md,.csv,.png,.jpg,.jpeg,.webp,.bmp,.tif,.tiff"
+                    multiple class="is-hidden">
+                <div class="dropzone" id="dropzone" role="button" tabindex="0">
+                    <div class="dropIcon">
+                        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                            <path d="M12 16V5m0 0L8 9m4-4 4 4" stroke="#1B6FD8" stroke-width="1.9" stroke-linecap="round"
+                                stroke-linejoin="round" />
+                            <path d="M5 15v3a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3" stroke="#1B6FD8" stroke-width="1.9"
+                                stroke-linecap="round" />
+                        </svg>
+                    </div>
+                    <div class="dropzone-title">Unggah dokumen</div>
+                    <div class="muted small dropzone-hint">Klik atau seret ke sini · PDF, DOCX, TXT, MD, CSV,
+                        gambar
+                    </div>
+                    <div class="muted small dropzone-note">Tabel ikut terbaca. Dokumen hasil pindai dan gambar
+                        dibaca lewat OCR — prosesnya berjalan di latar, statusnya muncul di daftar.
+                    </div>
+                </div>
+
+                <div id="queueWarning" class="queue-warning" role="alert" hidden></div>
+
+                <div id="kbList"></div>
+                <button class="add" id="addManual">+ Tambah manual</button>
+            </section>
+            <section class="card card--gaya" id="sec-gaya">
+                <h2>Behaviour &amp; Gaya Bahasa</h2>
+                <p class="desc">Kepribadian dan cara bot menjawab. Disimpan bersama tombol Simpan Pengaturan.</p>
+                <label class="lbl" for="f_tone">Nada bicara</label>
+                <select class="in" id="f_tone">
+                    <option value="formal">Formal &amp; resmi</option>
+                    <option value="ramah">Ramah profesional</option>
+                    <option value="santai">Santai &amp; akrab</option>
                 </select>
+                <label class="lbl" for="f_address">Sapaan</label>
+                <select class="in" id="f_address">
+                    <option value="Anda">Anda</option>
+                    <option value="Kamu">Kamu</option>
+                </select>
+                <label class="toggle"><span>Boleh memakai emoji</span>
+                    <span class="sw"><input type="checkbox" id="f_emoji"><span class="tr"><span
+                                class="kn"></span></span></span></label>
+                <label class="toggle"><span>Boleh menjawab dengan poin</span>
+                    <span class="sw"><input type="checkbox" id="f_allow_bullets"><span class="tr"><span
+                                class="kn"></span></span></span></label>
+                <label class="lbl" for="f_extra">Instruksi tambahan (opsional)</label>
+                <textarea class="in" id="f_extra" rows="2"
+                    placeholder="mis. selalu tutup jawaban dengan menawarkan bantuan lanjutan"></textarea>
+            </section>
             </div>
 
-            <input type="file" id="fileInput" accept=".pdf,.docx,.txt,.md,.csv,.png,.jpg,.jpeg,.webp,.bmp,.tif,.tiff"
-                multiple class="is-hidden">
-            <div class="dropzone" id="dropzone" role="button" tabindex="0">
-                <div class="dropIcon">
-                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                        <path d="M12 16V5m0 0L8 9m4-4 4 4" stroke="#1B6FD8" stroke-width="1.9" stroke-linecap="round"
-                            stroke-linejoin="round" />
-                        <path d="M5 15v3a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3" stroke="#1B6FD8" stroke-width="1.9"
-                            stroke-linecap="round" />
-                    </svg>
-                </div>
-                <div class="dropzone-title">Unggah dokumen</div>
-                <div class="muted small dropzone-hint">Klik atau seret ke sini · PDF, DOCX, TXT, MD, CSV,
-                    gambar
-                </div>
-                <div class="muted small dropzone-note">Tabel ikut terbaca. Dokumen hasil pindai dan gambar
-                    dibaca lewat OCR — prosesnya berjalan di latar, statusnya muncul di daftar.
-                </div>
+            <div class="col">
+            <section class="card card--identitas" id="sec-identitas">
+                <h2>Identitas &amp; Peran Bot</h2>
+                <p class="desc">Nama, perusahaan, dan peran asisten.</p>
+                <label class="lbl" for="f_bot_name">Nama asisten</label>
+                <input class="in" id="f_bot_name" placeholder="Ethoz Chat">
+                <label class="lbl" for="f_company">Perusahaan</label>
+                <input class="in" id="f_company" placeholder="PT Bumi Daya Plaza">
+                <label class="lbl" for="f_role">Peran / deskripsi singkat</label>
+                <textarea class="in" id="f_role" rows="2"
+                    placeholder="mis. Asisten HC &amp; informasi perusahaan untuk pegawai PT Bumi Daya Plaza."></textarea>
+            </section>
+            <section class="card card--batasan" id="sec-batasan">
+                <h2>Batasan</h2>
+                <p class="desc">Aturan main dan pagar pengaman bot. Disimpan bersama tombol Simpan Pengaturan.</p>
+                <label class="toggle"><span>Larang mengarang (hanya jawab dari basis pengetahuan)</span>
+                    <span class="sw"><input type="checkbox" id="f_no_hallucination"><span class="tr"><span
+                                class="kn"></span></span></span></label>
+                <label class="toggle"><span>Lindungi data pribadi sensitif</span>
+                    <span class="sw"><input type="checkbox" id="f_protect_sensitive"><span class="tr"><span
+                                class="kn"></span></span></span></label>
+                <label class="lbl" for="f_max_length">Panjang jawaban</label>
+                <select class="in" id="f_max_length">
+                    <option value="singkat">Singkat</option>
+                    <option value="sedang">Sedang</option>
+                    <option value="detail">Detail</option>
+                </select>
+                <label class="lbl" for="f_language">Bahasa</label>
+                <select class="in" id="f_language">
+                    <option value="id">Bahasa Indonesia</option>
+                    <option value="en">English</option>
+                    <option value="follow">Ikuti bahasa pengguna</option>
+                </select>
+                <label class="lbl" for="f_blocked_topics">Topik yang dilarang (pisahkan dengan koma / baris
+                    baru)</label>
+                <textarea class="in" id="f_blocked_topics" rows="2" placeholder="mis. gaji karyawan lain, gosip kantor"></textarea>
+            </section>
             </div>
 
-            <div id="queueWarning" class="queue-warning" role="alert" hidden></div>
-
-            <div id="kbList"></div>
-            <button class="add" id="addManual">+ Tambah manual</button>
-        </section>
-
-        <!-- Batasan -->
-        <section class="card card--batasan" id="sec-batasan">
-            <h2>Batasan</h2>
-            <p class="desc">Aturan main dan pagar pengaman bot. Disimpan bersama tombol Simpan Pengaturan.</p>
-            <label class="toggle"><span>Larang mengarang (hanya jawab dari basis pengetahuan)</span>
-                <span class="sw"><input type="checkbox" id="f_no_hallucination"><span class="tr"><span
-                            class="kn"></span></span></span></label>
-            <label class="toggle"><span>Lindungi data pribadi sensitif</span>
-                <span class="sw"><input type="checkbox" id="f_protect_sensitive"><span class="tr"><span
-                            class="kn"></span></span></span></label>
-            <label class="lbl" for="f_max_length">Panjang jawaban</label>
-            <select class="in" id="f_max_length">
-                <option value="singkat">Singkat</option>
-                <option value="sedang">Sedang</option>
-                <option value="detail">Detail</option>
-            </select>
-            <label class="lbl" for="f_language">Bahasa</label>
-            <select class="in" id="f_language">
-                <option value="id">Bahasa Indonesia</option>
-                <option value="en">English</option>
-                <option value="follow">Ikuti bahasa pengguna</option>
-            </select>
-            <label class="lbl" for="f_blocked_topics">Topik yang dilarang (pisahkan dengan koma / baris
-                baru)</label>
-            <textarea class="in" id="f_blocked_topics" rows="2" placeholder="mis. gaji karyawan lain, gosip kantor"></textarea>
-        </section>
-
-        <!-- Gaya Bahasa -->
-        <section class="card card--gaya" id="sec-gaya">
-            <h2>Behaviour &amp; Gaya Bahasa</h2>
-            <p class="desc">Kepribadian dan cara bot menjawab. Disimpan bersama tombol Simpan Pengaturan.</p>
-            <label class="lbl" for="f_tone">Nada bicara</label>
-            <select class="in" id="f_tone">
-                <option value="formal">Formal &amp; resmi</option>
-                <option value="ramah">Ramah profesional</option>
-                <option value="santai">Santai &amp; akrab</option>
-            </select>
-            <label class="lbl" for="f_address">Sapaan</label>
-            <select class="in" id="f_address">
-                <option value="Anda">Anda</option>
-                <option value="Kamu">Kamu</option>
-            </select>
-            <label class="toggle"><span>Boleh memakai emoji</span>
-                <span class="sw"><input type="checkbox" id="f_emoji"><span class="tr"><span
-                            class="kn"></span></span></span></label>
-            <label class="toggle"><span>Boleh menjawab dengan poin</span>
-                <span class="sw"><input type="checkbox" id="f_allow_bullets"><span class="tr"><span
-                            class="kn"></span></span></span></label>
-            <label class="lbl" for="f_extra">Instruksi tambahan (opsional)</label>
-            <textarea class="in" id="f_extra" rows="2"
-                placeholder="mis. selalu tutup jawaban dengan menawarkan bantuan lanjutan"></textarea>
-        </section>
-
-        <!-- Pratinjau -->
         <section class="card card--pratinjau" id="sec-pratinjau">
             <h2>Pratinjau Instruksi AI</h2>
             <p class="desc">Instruksi yang benar-benar diterima AI, dirakit dari data yang sudah tersimpan.
@@ -181,6 +209,7 @@
             </div>
             <pre class="out idle" id="pvOut">Belum dimuat — pilih peran lalu klik “Muat pratinjau”.</pre>
         </section>
+        </div>
         </div>
     </div>
 

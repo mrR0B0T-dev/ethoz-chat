@@ -118,8 +118,13 @@ class DesignTokenParityTest extends TestCase
     {
         $css = $this->css();
 
+        // Yang dijaga adalah BENTUKNYA — kerangka sisi + kolom isi — bukan
+        // tekniknya. Versi sebelumnya mematok 'grid-template-areas', sehingga
+        // gagal begitu areanya diganti kolom flex yang lebih seimbang,
+        // padahal susunannya justru membaik.
         $this->assertStringContainsString('.page-console .shell', $css);
-        $this->assertStringContainsString('grid-template-areas', $css);
+        $this->assertStringContainsString('.page-console .side', $css);
+        $this->assertStringContainsString('.page-console .col', $css);
 
         // Kolom 780px lama tidak boleh kembali diam-diam.
         $this->assertSame(
