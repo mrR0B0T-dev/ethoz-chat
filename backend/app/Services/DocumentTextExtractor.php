@@ -30,7 +30,10 @@ class DocumentTextExtractor
     /** Apakah sebagian teks berasal dari OCR — ikut dilaporkan ke admin. */
     protected bool $usedOcr = false;
 
-    public function __construct(protected OcrService $ocr) {}
+    /** Berapa rumus Equation Word yang berhasil dibaca — dilaporkan ke admin. */
+    protected int $formulas = 0;
+
+    public function __construct(protected OcrService $ocr, protected FormulaReader $formulaReader) {}
 
     /** Format yang bisa diproses, dipakai juga untuk aturan validasi unggahan. */
     public static function supportedExtensions(): array
@@ -48,10 +51,16 @@ class DocumentTextExtractor
         return $this->usedOcr;
     }
 
+    public function formulas(): int
+    {
+        return $this->formulas;
+    }
+
     public function extract(string $path, string $ext): string
     {
         $this->notice = null;
         $this->usedOcr = false;
+        $this->formulas = 0;
 
         $text = match (strtolower($ext)) {
             'pdf' => $this->pdf($path),
@@ -61,7 +70,79 @@ class DocumentTextExtractor
             default => '',
         };
 
-        return $this->tidy($text);
+        $text = $this->tidy($text);
+
+        $this->warnAboutFlattenedFractions($text);
+
+        return $text;
+    }
+
+    /**
+     * Peringatkan admin bila ada pecahan yang tampaknya runtuh menjadi
+     * baris-baris terpisah.
+     *
+     * Rumus pada PDF dan hasil pindai tidak punya struktur yang bisa dibaca:
+     * yang tersisa hanya posisi di halaman, dan garis pecahannya adalah GAMBAR,
+     * bukan karakter — jadi pembilang dan penyebutnya sampai ke sini sebagai
+     * dua baris yang berdiri sendiri, tanpa apa pun yang menyatakan hubungannya.
+     *
+     * Menebak hubungan itu memang mungkin. Tidak dilakukan dengan sengaja:
+     * tebakan yang meleset menghasilkan rumus potongan gaji yang TAMPAK sah,
+     * dan pegawai memakainya untuk memperkirakan gajinya. Yang ditegakkan di
+     * sini adalah kegagalan yang kelihatan — admin diberi tahu bagian mana yang
+     * perlu diperiksa, beserta cara memperbaikinya.
+     */
+    protected function warnAboutFlattenedFractions(string $text): void
+    {
+        // Dokumen yang rumusnya sudah terbaca utuh tidak perlu diperingatkan.
+        if ($this->formulas > 0 || $text === '') {
+            return;
+        }
+
+        $lines = explode(PHP_EOL, $text);
+        $count = count($lines);
+
+        for ($i = 1; $i < $count - 1; $i++) {
+            $penyebut = trim($lines[$i]);
+
+            // Baris yang ISINYA HANYA bilangan atau pengurangan bilangan —
+            // bentuk khas penyebut yang kehilangan garis pecahannya ("22",
+            // "22 - 2", "173"). Di dalam kalimat, angka tidak pernah berdiri
+            // sendirian seperti ini.
+            if (preg_match('/^\d{1,4}(?:\s*[-−–]\s*\d{1,4})?$/u', $penyebut) !== 1) {
+                continue;
+            }
+
+            $atas = trim($lines[$i - 1]);
+            $bawah = trim($lines[$i + 1]);
+
+            // Pembilangnya harus berupa naskah (bukan baris tabel, bukan angka
+            // lain), dan di sekitarnya harus ada tanda kali atau persen —
+            // tanpa itu, dua baris berurutan ini kemungkinan besar memang
+            // daftar biasa.
+            if (preg_match('/\p{L}{3,}/u', $atas) !== 1 || str_contains($atas, '|')) {
+                continue;
+            }
+
+            if (preg_match('/[x×%]/iu', $atas.' '.$bawah) !== 1) {
+                continue;
+            }
+
+            $this->notice = trim(($this->notice ? $this->notice.' ' : '')
+                .'Dokumen ini tampaknya memuat rumus bergaris pecahan. Pada berkas PDF dan hasil '
+                .'pindai, garis pecahan berupa gambar sehingga pembilang dan penyebutnya terbaca '
+                .'sebagai baris terpisah — rumusnya TIDAK dapat dipastikan dan jangan dipakai apa '
+                .'adanya. Perbaiki barisnya di kotak isi di bawah (tulis satu baris, mis. '
+                .'"(Tunjangan Transport / (22 - 2)) x (n - 2) x 50%"), atau unggah versi .docx '
+                .'yang rumusnya dibuat dengan Equation Word supaya terbaca utuh.');
+
+            Log::info('Ekstraksi: pecahan terdeteksi runtuh menjadi baris terpisah.', [
+                'pembilang' => mb_substr($atas, 0, 60),
+                'penyebut' => $penyebut,
+            ]);
+
+            return;
+        }
     }
 
     // ── PDF ──────────────────────────────────────────────────────
@@ -147,6 +228,130 @@ class DocumentTextExtractor
     // ── Word (DOCX) ──────────────────────────────────────────────
 
     protected function docx(string $path): string
+    {
+        $prepared = $this->withLinearFormulas($path);
+
+        try {
+            return $this->readDocx($prepared);
+        } finally {
+            if ($prepared !== $path) {
+                @unlink($prepared);
+            }
+        }
+    }
+
+    /**
+     * Terjemahkan rumus Equation Word menjadi teks SEBELUM dokumen dibaca.
+     *
+     * Bukan sekadar melengkapi hasil: tanpa langkah ini satu rumus bisa
+     * menggagalkan seluruh dokumen. Pembaca terstruktur PhpWord melempar
+     * NotImplementedException begitu menemui kurung "{ }" di dalam persamaan,
+     * dan lemparan itu terjadi di dalam IOFactory::load() — yang batal bukan
+     * rumusnya saja, melainkan tabel, daftar, dan kop halaman sekaligus.
+     *
+     * Setelah ditulis balik sebagai <w:t> biasa, tidak ada lagi yang asing:
+     * pembaca terstruktur berjalan normal DAN jalur cadangan (yang hanya
+     * memungut <w:t>) ikut kebagian rumusnya.
+     *
+     * @return string Lintasan salinan yang sudah disiapkan, atau $path apa
+     *                adanya bila dokumen ini memang tidak memuat rumus.
+     */
+    protected function withLinearFormulas(string $path): string
+    {
+        if (! class_exists(\ZipArchive::class)) {
+            return $path;
+        }
+
+        $parts = $this->formulaParts($path);
+
+        if ($parts === []) {
+            return $path;
+        }
+
+        // tempnam() memesan namanya TANPA akhiran; akhiran .docx ditambahkan
+        // karena ZipArchive dan PhpWord sama-sama melihat ekstensi. Berkas
+        // pesanan aslinya dibuang supaya tidak menumpuk kosong di folder temp.
+        $reserved = tempnam(sys_get_temp_dir(), 'ethoz-rumus');
+        $copy = $reserved.'.docx';
+
+        if (! @copy($path, $copy)) {
+            @unlink($reserved);
+            @unlink($copy);
+
+            return $path;
+        }
+
+        @unlink($reserved);
+
+        $zip = new \ZipArchive;
+
+        if ($zip->open($copy) !== true) {
+            @unlink($copy);
+
+            return $path;
+        }
+
+        $total = 0;
+
+        try {
+            foreach ($parts as $name => $xml) {
+                $zip->addFromString($name, $this->formulaReader->rewrite($xml));
+                $total += $this->formulaReader->count();
+            }
+        } finally {
+            $zip->close();
+        }
+
+        $this->formulas = $total;
+
+        Log::info('Ekstraksi: rumus Equation Word diterjemahkan menjadi teks.', [
+            'file' => basename($path),
+            'rumus' => $total,
+        ]);
+
+        return $copy;
+    }
+
+    /**
+     * Bagian arsip yang benar-benar memuat <m:oMath>, beserta isinya.
+     *
+     * Dibaca sekali di sini supaya dokumen tanpa rumus — mayoritasnya — tidak
+     * ikut membayar biaya penyalinan arsip sama sekali.
+     *
+     * @return array<string, string>
+     */
+    protected function formulaParts(string $path): array
+    {
+        $zip = new \ZipArchive;
+
+        if ($zip->open($path, \ZipArchive::RDONLY) !== true) {
+            return [];
+        }
+
+        $parts = [];
+
+        try {
+            for ($i = 0; $i < $zip->numFiles; $i++) {
+                $name = $zip->getNameIndex($i);
+
+                if (! is_string($name) || ! preg_match(FormulaReader::PARTS, $name)) {
+                    continue;
+                }
+
+                $xml = (string) $zip->getFromName($name);
+
+                if ($this->formulaReader->has($xml)) {
+                    $parts[$name] = $xml;
+                }
+            }
+        } finally {
+            $zip->close();
+        }
+
+        return $parts;
+    }
+
+    protected function readDocx(string $path): string
     {
         $lines = [];
 
@@ -333,6 +538,7 @@ class DocumentTextExtractor
         $pad = $this->listDepth === null ? '' : $this->indent($this->listDepth + 1);
 
         $rows = [];
+        $isBox = true;
 
         foreach ($table->getRows() as $row) {
             $cells = [];
@@ -344,15 +550,32 @@ class DocumentTextExtractor
                 $cells[] = trim(implode(' ', array_map('trim', $cellLines)));
             }
 
+            $filled = array_values(array_filter($cells, fn (string $c) => $c !== ''));
+
             // Lewati baris yang seluruh selnya kosong.
-            if (implode('', $cells) === '') {
+            if ($filled === []) {
                 continue;
             }
 
-            $rows[] = '| '.implode(' | ', $cells).' |';
+            $isBox = $isBox && count($filled) === 1;
+
+            $rows[] = ['cells' => $cells, 'filled' => $filled];
         }
 
         if ($rows === []) {
+            return;
+        }
+
+        // Tabel bersel tunggal bukan tabel, melainkan KOTAK — pembingkai yang
+        // dipakai Word untuk mengurung sebuah rumus atau kutipan. Menuliskannya
+        // sebagai "| … |" menambah kolom yang tidak ada dan membuat rumus di
+        // dalamnya sulit dikutip utuh, jadi isinya ditulis sebagai baris biasa.
+        if ($isBox) {
+            foreach ($rows as $row) {
+                $lines[] = $pad.$row['filled'][0];
+            }
+            $lines[] = '';
+
             return;
         }
 
@@ -361,7 +584,7 @@ class DocumentTextExtractor
         // Tanpa menjorok, tabelnya terbaca sebagai ketentuan tersendiri.
         $lines[] = $pad.'[Tabel]';
         foreach ($rows as $row) {
-            $lines[] = $pad.$row;
+            $lines[] = $pad.'| '.implode(' | ', $row['cells']).' |';
         }
         $lines[] = '';
     }
@@ -553,7 +776,12 @@ class DocumentTextExtractor
                 continue;
             }
 
-            $lines[] = $isTable ? '| '.implode(' | ', $cells).' |' : implode(' ', $cells);
+            // Sel tunggal = kotak pembingkai, bukan kolom tabel (lihat
+            // renderTable): rumus yang dikurung kotak ditulis sebagai baris
+            // biasa supaya bisa dikutip utuh.
+            $lines[] = $isTable && count($cells) > 1
+                ? '| '.implode(' | ', $cells).' |'
+                : implode(' ', $cells);
         }
 
         return implode(PHP_EOL, $lines);

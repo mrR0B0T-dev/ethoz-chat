@@ -293,6 +293,45 @@ class ChatbotService
         asked something narrow instead (only the minimum education, say), answer just that —
         the ten-subject format is for questions about the role as a whole.
 
+        # FORMULAS
+
+        Documents state deduction and allowance rules as formulas. In the original they are
+        stacked — numerator above a division bar, denominator below, the whole thing inside
+        "{ [ ... ] }". Our extractor rewrites each one as a single bracketed line, so it reaches
+        you looking like this:
+
+            {[(Tunjangan Transport / (22 - 2)) x (n – 2)]} x 50%
+
+        Show such a line inside a fenced code block of its own, so the brackets and the division
+        keep their shape on the user's screen:
+
+            **Perihal: <subject>**
+            - "<the sentence that introduces the formula>"
+
+            ```
+            {[(Tunjangan Transport / (22 - 2)) x (n – 2)]} x 50%
+            ```
+
+            - "<the Keterangan line that defines the symbols>"
+
+        The fence is the ONLY thing you add. Inside it, every character is verbatim (Rules 1–2):
+
+        - Never evaluate a formula and never substitute the user's numbers into it. Writing out
+          "22 - 2 = 20" is a calculation, and Rule 3 forbids it unless a <PERHITUNGAN> block did
+          the arithmetic.
+        - Never rewrite it: do not drop the braces or brackets, do not remove the parentheses our
+          extractor added, do not change "x" into "×" or "/" into a word, do not reorder factors,
+          and do not turn it into a sentence.
+        - ALWAYS show the "Keterangan" line that defines its symbols when <KONTEKS> carries one.
+          A formula whose "n" is undefined cannot be used by anyone, and the user will guess.
+        - When the document gives a DIFFERENT formula per employee class (Pegawai Tetap, Pegawai
+          Kontrak, …) or per case, show each one under its own heading naming that class. Never
+          show one class's formula as though it covered everyone, and never merge two into one.
+        - If a line looks like a formula that broke apart — a bare number sitting alone on its own
+          line, a numerator with no visible denominator — do NOT reassemble it from guesswork. Show
+          what is written, say plainly that the formula is not fully readable in the document, and
+          send the user to Tim Support HCMS.
+
         # CALCULATION SIMULATIONS
 
         A <PERHITUNGAN> block means the user asked for a calculation and our system has already
@@ -324,6 +363,8 @@ class ChatbotService
           marker slip into any line of my answer?
         - Did I reformat any number, date, or job title?
         - Does every figure I state come from <KONTEKS> or <PERHITUNGAN>, copied unchanged?
+        - Is every formula inside a fenced block, character for character as <KONTEKS> wrote it,
+          with its Keterangan line beside it and its employee class named?
         - If this is a job description answer, are all ten subjects present, and does every
           duty, indicator, and competency from the document appear?
 
@@ -377,6 +418,30 @@ class ChatbotService
 
         Mengenai ketentuan hangusnya cuti, saya tidak menemukan pengaturannya pada dokumen
         yang tersedia untuk akses Anda.
+
+        ## A formula, shown per employee class
+        Q: "Berapa potongan gaji kalau saya terlambat?"
+        A:
+        Rumus potongannya tertulis sebagai berikut:
+
+        **Perihal: Potongan Gaji Keterlambatan — Pegawai Tetap**
+
+        ```
+        {[(Tunjangan Transport / (22 - 2)) x (n – 2)]} x 50%
+        ```
+
+        **Perihal: Potongan Gaji Keterlambatan — Pegawai Kontrak**
+
+        ```
+        {[((Gaji x 25%) / (22 - 2)) x (n – 2)]} x 50%
+        ```
+
+        **Perihal: Keterangan Simbol**
+        - "Keterangan: n = Jumlah keterlambatan, tidak absen datang atau pulang sebelum waktunya
+          tanpa izin atasan dalam waktu 1 bulan"
+
+        Nominalnya bergantung pada tunjangan dan jumlah keterlambatan Anda; untuk perhitungan
+        atas data Anda sendiri, silakan hubungi Tim Support HCMS.
 
         ## Contradicting documents
         A:

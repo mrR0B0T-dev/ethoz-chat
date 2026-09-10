@@ -155,6 +155,15 @@ class ExtractDocumentText implements ShouldQueue
             $notes[] = 'Sebagian teks dibaca lewat OCR — periksa hasilnya sebelum dipakai.';
         }
 
+        // Rumus Equation Word bertingkat (pembilang di atas garis, penyebut di
+        // bawah) ditulis ulang menjadi satu baris berkurung. Admin diberi tahu
+        // jumlahnya supaya tahu ada bagian yang berubah bentuk — isinya sama,
+        // susunannya tidak.
+        if ($formulas = $extractor->formulas()) {
+            $notes[] = $formulas.' rumus dibaca dari Equation Word dan ditulis ulang menjadi satu '
+                .'baris berkurung, mis. "(Tunjangan Transport / (22 - 2)) x (n - 2)".';
+        }
+
         if ($note = $extractor->notice()) {
             $notes[] = $note;
         }

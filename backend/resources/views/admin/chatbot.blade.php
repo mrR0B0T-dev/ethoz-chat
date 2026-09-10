@@ -119,8 +119,13 @@
                     <div class="muted small dropzone-hint">Klik atau seret ke sini · PDF, DOCX, TXT, MD, CSV,
                         gambar
                     </div>
-                    <div class="muted small dropzone-note">Tabel ikut terbaca. Dokumen hasil pindai dan gambar
+                    <div class="muted small dropzone-note">Tabel dan rumus Equation Word ikut terbaca — rumus
+                        bertingkat ditulis ulang menjadi satu baris berkurung. Dokumen hasil pindai dan gambar
                         dibaca lewat OCR — prosesnya berjalan di latar, statusnya muncul di daftar.
+                    </div>
+                    <div class="muted small dropzone-note">Untuk dokumen berumus, utamakan berkas <b>.docx</b>
+                        aslinya: pada PDF dan hasil pindai, garis pecahan berupa gambar sehingga pembilang dan
+                        penyebutnya terbaca sebagai baris terpisah.
                     </div>
                 </div>
 

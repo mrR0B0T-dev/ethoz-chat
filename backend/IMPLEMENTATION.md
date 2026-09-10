@@ -445,6 +445,9 @@ composer require thiagoalessio/tesseract_ocr   # OCR (pembungkus biner Tesseract
 |---|---|---|
 | Paragraf & daftar berpoin | ✅ | Satu paragraf tetap satu baris walau banyak gaya huruf |
 | **Tabel Word** | ✅ | Ditulis sebagai `\| sel \| sel \|` agar hubungan antar kolom terbaca |
+| Kotak pembingkai (tabel 1 sel) | ✅ | Ditulis sebagai baris biasa — kotak Word bukan kolom |
+| **Rumus Equation Word (OMML)** | ✅ | Pecahan bertingkat → satu baris berkurung, mis. `(Tunjangan Transport / (22 - 2))` |
+| Rumus pada PDF / hasil pindai | ⚠️ | Garis pecahannya gambar, jadi pembilang & penyebut terpisah — admin diperingatkan, **tidak** ditebak |
 | Kop & kaki halaman | ✅ | Kerap memuat nomor memo dan unit kerja |
 | Karakter khusus (`&`, `<`) | ✅ | Entitas XML dikembalikan ke bentuk aslinya |
 | PDF ber-teks | ✅ | Diberi penanda `[Halaman n]` — **tidak** di-OCR |
@@ -453,6 +456,50 @@ composer require thiagoalessio/tesseract_ocr   # OCR (pembungkus biner Tesseract
 | Gambar di dalam DOCX | ✅ | Bagan/tabel hasil tempel ikut di-OCR |
 | DOCX dengan XML tidak sah | ✅ | Ada jalur cadangan pembacaan XML mentah |
 | Berkas non-UTF-8 | ✅ | Dideteksi lalu dikonversi |
+
+#### Rumus Equation Word (`App\Services\FormulaReader`)
+
+Rumus potongan gaji di dokumen HC ditulis memakai Equation Word (OMML), bukan
+teks biasa — pembilang di atas garis, penyebut di bawah, seluruhnya dikurung
+`{ [ ... ] }`. Sebelum ada `FormulaReader`, rumusnya **tidak pernah** sampai ke
+bot, lewat dua jalan yang sama-sama diam:
+
+| Bentuk di dalam DOCX | Yang terjadi dulu |
+|---|---|
+| `<m:oMath>` anak langsung `<w:p>` | `IOFactory::load()` melempar → **seluruh dokumen** batal terbaca, bukan rumusnya saja |
+| `<m:oMath>` di dalam `<m:oMathPara>` (rumus terpampang) | Luput dari pemeriksaan PhpWord → hilang tanpa pesan; dokumen tampak berhasil |
+| Jalur cadangan XML mentah | Hanya memungut `<w:t>`; naskah rumus ada di `<m:t>` |
+
+Sekarang setiap `<m:oMath>` diterjemahkan lebih dulu menjadi teks dan ditulis
+balik ke dalam XML sebagai `<w:t>` biasa, sebelum dokumen dibaca. Kedua jalur
+pembacaan lalu melihat rumus sebagai teks di posisi semula — di dalam sel yang
+benar, di bawah butir daftar yang benar.
+
+```
+{ [ Tunjangan Transport ÷ (22-2) ] × (n-2) } × 50%   (bentuk di Word)
+    ↓
+{[(Tunjangan Transport / (22 - 2)) x (n – 2)]} x 50%
+```
+
+**Pecahan selalu dikurung, dan itu disengaja.** Garis pecahan menyatakan batas
+operand secara visual, dan batas itu hilang begitu ditulis satu baris: tanpa
+kurung, `Gaji x 25% / 22 - 2` membaca penyebutnya sebagai `25%/22` saja. Angka
+potongan gaji yang keliru karena salah baca batas operand adalah kesalahan
+paling mahal di sini, jadi kurungnya sedikit berlebih.
+
+Konstruksi yang belum punya padanan satu baris (`m:borderBox`, `m:acc`, …)
+**diteruskan ke isinya**, bukan dibuang — rumusnya kehilangan hiasan, tidak
+kehilangan naskah.
+
+Jumlah rumus yang terbaca dilaporkan ke konsol lewat `status_message`.
+
+**PDF dan hasil pindai berbeda.** Di sana garis pecahan adalah *gambar*, bukan
+karakter, jadi pembilang dan penyebut sampai ke ekstraktor sebagai dua baris
+yang berdiri sendiri. Menebak hubungannya memang mungkin dan sengaja **tidak**
+dilakukan: tebakan yang meleset menghasilkan rumus yang tampak sah, dan pegawai
+memakainya untuk memperkirakan gajinya. Yang dilakukan `warnAboutFlattenedFractions()`
+adalah menandainya — admin diberi tahu bagian mana yang perlu diperiksa dan
+diminta mengunggah versi `.docx`-nya.
 
 #### Memasang OCR (teks di dalam gambar & PDF hasil pindai)
 
@@ -645,7 +692,7 @@ POST /admin/chatbot/documents
          ├─ pdf   → smalot/pdfparser
          │           └─ teks < OCR_MIN_CHARS_PER_PAGE per halaman?
          │              └─ pdftoppm/Imagick → gambar → Tesseract per halaman
-         ├─ docx  → PhpWord (+ OCR gambar di dalamnya)
+         ├─ docx  → rumus OMML → teks, lalu PhpWord (+ OCR gambar di dalamnya)
          ├─ gambar→ Tesseract langsung
          └─ txt/md/csv → apa adanya
          │
