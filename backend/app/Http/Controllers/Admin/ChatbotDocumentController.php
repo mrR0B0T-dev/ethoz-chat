@@ -29,7 +29,6 @@ class ChatbotDocumentController extends Controller
                 'mimes:'.implode(',', DocumentTextExtractor::supportedExtensions()),
                 'max:'.config('chatbot.upload_max_kb'),
             ],
-            'scope' => 'required|in:all,hr,manager,hr_manager',
             'title' => 'nullable|string|max:120',
         ]);
 
@@ -54,7 +53,6 @@ class ChatbotDocumentController extends Controller
         $entry = ChatbotKnowledge::create([
             'title' => $r->title ?: pathinfo($file->getClientOriginalName(), PATHINFO_FILENAME),
             'content' => '',
-            'scope' => $r->scope,
             'source' => 'document',
             'file_name' => $file->getClientOriginalName(),
             'char_count' => 0,

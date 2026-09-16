@@ -34,8 +34,8 @@ class DasborRenderTest extends TestCase
         }
 
         // Kait JS lain
-        foreach (['kbList', 'dropzone', 'fileInput', 'upScope', 'saveSettings', 'addManual',
-                  'pvBtn', 'pvOut', 'pvRole', 'toast', 'queueWarning', 'brandSub'] as $id) {
+        foreach (['kbList', 'dropzone', 'fileInput', 'saveSettings', 'addManual',
+                  'pvBtn', 'pvOut', 'toast', 'queueWarning', 'brandSub'] as $id) {
             $this->assertStringContainsString('id="'.$id.'"', $html, "hook #{$id} hilang");
         }
     }

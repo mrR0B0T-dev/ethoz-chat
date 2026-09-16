@@ -3,7 +3,6 @@
 namespace Tests\Feature;
 
 use App\Models\ChatbotKnowledge;
-use App\Models\User;
 use App\Services\ChatbotService;
 use App\Services\PayrollSimulator;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -96,12 +95,9 @@ class SimulasiTest extends TestCase
         ChatbotKnowledge::create([
             'title' => 'PEDOMAN PELAKSANAAN',
             'content' => 'Perhitungan upah lembur biasa sejam adalah 1/173 x Gaji sebulan.',
-            'scope' => 'all',
         ]);
 
-        $prompt = app(ChatbotService::class)->buildSystemPrompt(
-            User::factory()->create(['role' => 'staff']),
-            'hitung lembur 3 jam dengan gaji 8.650.000',
+        $prompt = app(ChatbotService::class)->buildSystemPrompt('hitung lembur 3 jam dengan gaji 8.650.000',
         );
 
         $this->assertStringContainsString('<PERHITUNGAN jenis="lembur">', $prompt);
@@ -115,12 +111,9 @@ class SimulasiTest extends TestCase
         ChatbotKnowledge::create([
             'title' => 'PEDOMAN PELAKSANAAN',
             'content' => 'Cuti tahunan diberikan sebanyak 12 (dua belas) hari kerja.',
-            'scope' => 'all',
         ]);
 
-        $prompt = app(ChatbotService::class)->buildSystemPrompt(
-            User::factory()->create(['role' => 'staff']),
-            'berapa hak cuti tahunan?',
+        $prompt = app(ChatbotService::class)->buildSystemPrompt('berapa hak cuti tahunan?',
         );
 
         // Bagian instruksi memang menyebut <PERHITUNGAN>; yang tidak boleh ada
@@ -133,9 +126,7 @@ class SimulasiTest extends TestCase
     {
         // Pelonggaran hanya untuk MENYALIN dari <PERHITUNGAN>; larangan
         // menurunkan angka sendiri tidak boleh ikut hilang.
-        $prompt = app(ChatbotService::class)->buildSystemPrompt(
-            User::factory()->create(['role' => 'staff']),
-            'apa itu cuti?',
+        $prompt = app(ChatbotService::class)->buildSystemPrompt('apa itu cuti?',
         );
 
         $this->assertStringContainsString('NEVER calculate, add up, convert units', $prompt);

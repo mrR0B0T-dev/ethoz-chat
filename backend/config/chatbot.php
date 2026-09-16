@@ -282,13 +282,13 @@ return [
          | dan sebagai balasan langsung saat pencarian tidak menemukan apa pun
          | (model tidak dipanggil sama sekali).
          |
-         | CATATAN: kalimat bawaan menyebut "dokumen yang tersedia untuk akses
-         | Anda" — jadi mengakui adanya pembatasan akses. Bila kebijakannya
-         | tidak ingin menyinggung hal itu, ganti lewat CHATBOT_REFUSAL.
+         | Seluruh basis pengetahuan berlaku untuk semua pegawai, jadi kalimatnya
+         | tidak lagi menyinggung "akses" — yang tidak ditemukan memang tidak
+         | ada di dokumen, bukan disembunyikan dari peran tertentu.
          */
         'refusal' => env(
             'CHATBOT_REFUSAL',
-            'Maaf, informasi tersebut tidak saya temukan pada dokumen yang tersedia untuk akses Anda. '
+            'Maaf, informasi tersebut tidak saya temukan pada dokumen perusahaan yang tersedia. '
             .'Silakan hubungi Tim Support HCMS untuk kepastiannya.',
         ),
 

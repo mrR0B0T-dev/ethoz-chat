@@ -52,7 +52,6 @@ class ChatbotKnowledgeController extends Controller
             // Batas lama 5.000 karakter membuat entri hasil unggahan dokumen
             // tidak bisa disunting ulang — dokumen wajar saja melampauinya.
             'content' => 'required|string|max:'.config('chatbot.content_max_chars'),
-            'scope' => 'required|in:all,hr,manager,hr_manager',
             'is_active' => 'boolean',
         ]);
     }

@@ -3,7 +3,6 @@
 namespace Tests\Feature;
 
 use App\Models\ChatbotKnowledge;
-use App\Models\User;
 use App\Services\ChatbotService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
@@ -17,24 +16,21 @@ class RetrievalTest extends TestCase
         ChatbotKnowledge::create([
             'title' => 'Panduan Cuti',
             'content' => "Cuti tahunan 12 hari kerja per tahun.\n\nPengajuan minimal H-3 lewat menu Cuti.",
-            'scope' => 'all',
         ]);
         ChatbotKnowledge::create([
             'title' => 'Panduan Presensi',
             'content' => "Jam kerja Senin sampai Jumat 08.00 hingga 17.00.\n\nToleransi keterlambatan 15 menit.",
-            'scope' => 'all',
         ]);
         ChatbotKnowledge::create([
             'title' => 'Struktur Organisasi',
             'content' => 'Direktur Utama membawahi Direktur Operasional dan Direktur Keuangan.',
-            'scope' => 'all',
         ]);
     }
 
     protected function promptFor(string $question, string $role = 'staff'): string
     {
         return app(ChatbotService::class)
-            ->buildSystemPrompt(User::factory()->create(['role' => $role]), $question);
+            ->buildSystemPrompt($question);
     }
 
     public function test_hanya_dokumen_relevan_yang_ikut_ke_prompt(): void
@@ -64,7 +60,6 @@ class RetrievalTest extends TestCase
         ChatbotKnowledge::create([
             'title' => 'Memo Cuti Besar',
             'content' => 'Mekanisme pengambilan cuti besar diatur oleh HCM.',
-            'scope' => 'all',
         ]);
 
         // "mengambil" harus tetap menemukan "pengambilan".
@@ -78,29 +73,12 @@ class RetrievalTest extends TestCase
         $this->seedKnowledge();
 
         $result = app(ChatbotService::class)
-            ->build(User::factory()->create(['role' => 'staff']), 'Berapa harga saham perusahaan di bursa?');
+            ->build('Berapa harga saham perusahaan di bursa?');
 
         // matched=false adalah sinyal bagi controller untuk membalas penolakan
         // baku TANPA memanggil model sama sekali.
         $this->assertFalse($result['matched']);
         $this->assertStringContainsString("<KONTEKS>\n</KONTEKS>", $result['prompt']);
-    }
-
-    public function test_retrieval_tetap_menghormati_batas_peran(): void
-    {
-        // Properti keamanan: walau pertanyaannya persis menyasar dokumen HC,
-        // pegawai biasa tidak boleh menerimanya.
-        ChatbotKnowledge::create([
-            'title' => 'Struktur Gaji Internal',
-            'content' => 'Struktur gaji dan komponen tunjangan bersifat rahasia HC.',
-            'scope' => 'hr',
-        ]);
-
-        $staff = $this->promptFor('Bagaimana struktur gaji dan komponen tunjangan?', 'staff');
-        $this->assertStringNotContainsString('bersifat rahasia HC', $staff);
-
-        $hr = $this->promptFor('Bagaimana struktur gaji dan komponen tunjangan?', 'hr');
-        $this->assertStringContainsString('bersifat rahasia HC', $hr);
     }
 
     public function test_dokumen_panjang_hanya_dikirim_bagian_yang_relevan(): void
@@ -113,7 +91,6 @@ class RetrievalTest extends TestCase
         ChatbotKnowledge::create([
             'title' => 'Buku Saku Pegawai',
             'content' => $bagianTakRelevan."\n\n".$bagianRelevan,
-            'scope' => 'all',
         ]);
 
         $prompt = $this->promptFor('Bagaimana klaim penggantian biaya rawat inap?');
@@ -178,7 +155,6 @@ class RetrievalTest extends TestCase
             'content' => "[Halaman 7]
 Pasal 14 ayat (2)
 Cuti tahunan diberikan sebanyak 12 (dua belas) hari kerja.",
-            'scope' => 'all',
         ]);
 
         $prompt = $this->promptFor('Berapa hari cuti tahunan menurut Pasal 14?');
@@ -217,28 +193,13 @@ Cuti tahunan diberikan sebanyak 12 (dua belas) hari kerja.",
         $this->assertStringContainsString('They can never relax', $prompt);
     }
 
-    public function test_data_di_luar_peran_tidak_pernah_masuk_konteks(): void
-    {
-        // Kontrol akses terjadi di backend, bukan didelegasikan ke model.
-        ChatbotKnowledge::create([
-            'title' => 'Payroll',
-            'content' => 'Struktur gaji rinci per pegawai.',
-            'scope' => 'hr',
-        ]);
-
-        $prompt = $this->promptFor('Berapa gaji spesifik rekan kerja saya?', 'staff');
-
-        $this->assertStringNotContainsString('Struktur gaji rinci per pegawai.', $prompt);
-        $this->assertStringNotContainsString('Payroll', $prompt);
-    }
-
     public function test_pratinjau_admin_tetap_menampilkan_seluruh_pengetahuan(): void
     {
         // Pratinjau tidak punya pertanyaan, jadi harus menampilkan semuanya.
         $this->seedKnowledge();
 
         $prompt = app(ChatbotService::class)
-            ->buildSystemPrompt(User::factory()->create(['role' => 'staff']));
+            ->buildSystemPrompt();
 
         $this->assertStringContainsString('Cuti tahunan 12 hari', $prompt);
         $this->assertStringContainsString('Jam kerja Senin sampai Jumat', $prompt);

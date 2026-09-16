@@ -70,7 +70,9 @@ public function up(): void
         $t->id();
         $t->string('title');
         $t->text('content');
-        $t->string('scope')->default('all');          // all | hr | manager | hr_manager
+        // Kolom `scope` (akses per peran) pernah ada di sini dan dihapus lewat
+        // migrasi drop_scope_from_chatbot_knowledge: seluruh basis pengetahuan
+        // berlaku untuk semua pegawai.
         $t->boolean('is_active')->default(true);
         $t->timestamps();
     });
@@ -133,33 +135,18 @@ use App\Models\ChatbotKnowledge;
 
 class ChatbotService
 {
-    /** Tentukan peran user dari sistem Ethoz. Sesuaikan dengan skema Anda. */
-    protected function roleOf($user): string
+    public function buildSystemPrompt(): string
     {
-        // contoh: kolom 'role' berisi 'staff' | 'hr' | 'manager'
-        return $user->role ?? 'staff';
-    }
+        $cfg = ChatbotSetting::current();
 
-    protected function scopeAllows(string $scope, string $role): bool
-    {
-        if ($scope === 'all') return true;
-        if ($scope === 'hr_manager') return in_array($role, ['hr', 'manager']);
-        return $scope === $role;
-    }
-
-    public function buildSystemPrompt($user): string
-    {
-        $cfg  = ChatbotSetting::current();
-        $role = $this->roleOf($user);
-
-        $roleLabel = ['staff' => 'Staff/Pegawai', 'hr' => 'HC', 'manager' => 'Manager'][$role] ?? 'Pegawai';
-
-        $allowed = ChatbotKnowledge::where('is_active', true)->get()
-            ->filter(fn ($k) => $this->scopeAllows($k->scope, $role));
+        // Tidak ada penyaringan per peran: seluruh entri aktif berlaku untuk
+        // semua pegawai. Peran user (kolom `role`) hanya dipakai untuk
+        // membuka konsol admin, bukan untuk membatasi isi jawaban.
+        $allowed = ChatbotKnowledge::where('is_active', true)->get();
 
         $kb = $allowed->count()
             ? $allowed->map(fn ($k) => "[{$k->title}]\n{$k->content}")->implode("\n\n")
-            : '(Tidak ada informasi yang tersedia untuk peran ini.)';
+            : '(Belum ada informasi yang tersedia.)';
 
         $lengthMap = [
             'singkat' => 'Jawab sangat ringkas, 1–3 kalimat.',
@@ -302,7 +289,6 @@ class ChatbotKnowledgeController extends Controller
         return $r->validate([
             'title'     => 'required|string|max:120',
             'content'   => 'required|string|max:5000',
-            'scope'     => 'required|in:all,hr,manager,hr_manager',
             'is_active' => 'boolean',
         ]);
     }
@@ -625,7 +611,6 @@ class ChatbotDocumentController extends Controller
     {
         $r->validate([
             'file'  => 'required|file|mimes:pdf,docx,txt,md|max:10240', // maks 10 MB
-            'scope' => 'required|in:all,hr,manager,hr_manager',
             'title' => 'nullable|string|max:120',
         ]);
 
@@ -641,7 +626,6 @@ class ChatbotDocumentController extends Controller
         return ChatbotKnowledge::create([
             'title'      => $r->title ?: pathinfo($file->getClientOriginalName(), PATHINFO_FILENAME),
             'content'    => $text,
-            'scope'      => $r->scope,
             'source'     => 'document',
             'file_name'  => $file->getClientOriginalName(),
             'char_count' => mb_strlen($text),
@@ -663,7 +647,6 @@ Route::post('documents', [ChatbotDocumentController::class, 'store']);
 ```js
 const form = new FormData();
 form.append('file', selectedFile);
-form.append('scope', 'all');
 
 await fetch('/admin/chatbot/documents', {
   method: 'POST',
@@ -810,13 +793,13 @@ Menempelkan seluruh isi dokumen ke system prompt hanya sanggup untuk volume keci
 
 Pola retrieval (RAG):
 
-1. **Pecah (chunk)** teks tiap dokumen jadi potongan ~500–1.000 karakter. Simpan di tabel `chatbot_chunks` (kolom: knowledge_id, scope, content, embedding).
+1. **Pecah (chunk)** teks tiap dokumen jadi potongan ~500–1.000 karakter. Simpan di tabel `chatbot_chunks` (kolom: knowledge_id, content, embedding).
 2. **Embedding** tiap potongan jadi vektor lewat API embeddings, simpan (pakai `pgvector` di PostgreSQL, atau layanan vector DB).
-3. **Saat pegawai bertanya:** ubah pertanyaan jadi vektor, ambil beberapa potongan paling mirip **yang boleh diakses peran itu**, lalu hanya potongan itu yang ditempel ke system prompt.
+3. **Saat pegawai bertanya:** ubah pertanyaan jadi vektor, ambil beberapa potongan paling mirip, lalu hanya potongan itu yang ditempel ke system prompt.
 
 Alurnya:
 ```
-Pertanyaan ──embed──► cari top-k chunk (filter scope peran)
+Pertanyaan ──embed──► cari top-k chunk
         └─► tempel hanya chunk relevan ke prompt ──► Claude
 ```
 

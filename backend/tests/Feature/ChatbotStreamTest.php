@@ -36,7 +36,6 @@ class ChatbotStreamTest extends TestCase
             ChatbotKnowledge::create([
                 'title' => 'Panduan Cuti',
                 'content' => 'Cuti tahunan diberikan sebanyak 12 (dua belas) hari kerja dalam satu tahun.',
-                'scope' => 'all',
             ]);
         }
     }
@@ -97,7 +96,7 @@ class ChatbotStreamTest extends TestCase
     public function test_jawaban_dikirim_potong_demi_potong(): void
     {
         $this->fakeStream();
-        ChatbotKnowledge::create(['title' => 'Panduan Cuti', 'content' => 'Cuti tahunan 12 hari kerja.', 'scope' => 'all']);
+        ChatbotKnowledge::create(['title' => 'Panduan Cuti', 'content' => 'Cuti tahunan 12 hari kerja.']);
 
         $response = $this->ask(User::factory()->create(), 'Berapa hak cuti tahunan?');
         $response->assertOk();
@@ -140,7 +139,7 @@ class ChatbotStreamTest extends TestCase
     public function test_jawaban_utuh_dan_metriknya_tersimpan(): void
     {
         $this->fakeStream();
-        ChatbotKnowledge::create(['title' => 'Panduan Cuti', 'content' => 'Cuti tahunan 12 hari kerja.', 'scope' => 'all']);
+        ChatbotKnowledge::create(['title' => 'Panduan Cuti', 'content' => 'Cuti tahunan 12 hari kerja.']);
 
         $this->ask(User::factory()->create(), 'Berapa hak cuti tahunan?')->streamedContent();
 

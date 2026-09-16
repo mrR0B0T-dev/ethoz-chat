@@ -30,7 +30,7 @@ class ChatbotController extends Controller
 
         $this->record($conversation, 'user', $question);
 
-        $context = $service->build($request->user(), $question);
+        $context = $service->build($question);
 
         // Tidak ada satu pun potongan dokumen yang cocok: balas penolakan baku
         // TANPA memanggil model. Ini menutup satu kelas halusinasi seluruhnya —
@@ -145,7 +145,7 @@ class ChatbotController extends Controller
         $conversation = $this->conversationFor($request, $question);
         $this->record($conversation, 'user', $question);
 
-        $context = $service->build($request->user(), $question);
+        $context = $service->build($question);
 
         // Sama seperti jalur biasa: tanpa potongan dokumen yang cocok, model
         // tidak dipanggil sama sekali. Penolakannya tetap dialirkan lewat SSE

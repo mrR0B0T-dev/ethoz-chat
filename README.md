@@ -4,8 +4,8 @@ Asisten AI untuk pegawai di dalam aplikasi **Ethoz** (Employee Self-Service HCIS
 
 ## Arsitektur
 
-- **Backend (Laravel)** — proxy aman: menyusun instruksi AI dari basis pengetahuan + peran pegawai, lalu meneruskan ke Claude API dengan API key yang **tersembunyi di server**. Lihat `backend/`.
-- **Admin (web)** — konsol untuk mengelola basis pengetahuan (termasuk unggah dokumen), akses per peran, batasan, dan gaya bahasa. Semua dikompilasi menjadi *system prompt*.
+- **Backend (Laravel)** — proxy aman: menyusun instruksi AI dari basis pengetahuan, lalu meneruskan ke Claude API dengan API key yang **tersembunyi di server**. Lihat `backend/`.
+- **Admin (web)** — konsol untuk mengelola basis pengetahuan (termasuk unggah dokumen), batasan, dan gaya bahasa. Semua dikompilasi menjadi *system prompt*, dan seluruh basis pengetahuan berlaku untuk semua pegawai.
 - **Pegawai (Flutter)** — layar chat di aplikasi mobile Ethoz yang memanggil backend memakai token Sanctum. Lihat `mobile/`.
 
 Pemisahan peran: pegawai memakai chat di aplikasi, admin/HC mengelola isi lewat web. Otak yang sama berada di backend.

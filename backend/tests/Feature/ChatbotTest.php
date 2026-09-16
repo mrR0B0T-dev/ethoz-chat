@@ -49,7 +49,6 @@ class ChatbotTest extends TestCase
         ChatbotKnowledge::create([
             'title' => 'Panduan Cuti',
             'content' => 'Cuti tahunan diberikan sebanyak 12 (dua belas) hari kerja dalam satu tahun.',
-            'scope' => 'all',
         ]);
     }
 
@@ -108,51 +107,35 @@ class ChatbotTest extends TestCase
             && $r['messages'][0]['role'] === 'user');
     }
 
-    public function test_staff_tidak_menerima_pengetahuan_khusus_hr(): void
+    public function test_seluruh_pegawai_menerima_seluruh_basis_pengetahuan(): void
     {
-        // Uji ini memusatkan perhatian pada penyaringan PERAN, jadi retrieval
-        // dimatikan agar seluruh pengetahuan yang boleh diakses ikut terkirim.
-        // Penyaringan peran saat retrieval aktif diuji terpisah di RetrievalTest.
+        // Pembatasan akses per peran sudah dihapus: apa pun perannya, pegawai
+        // menerima basis pengetahuan yang sama. Retrieval dimatikan agar yang
+        // diuji cakupannya, bukan pencariannya.
         config(['chatbot.retrieval.enabled' => false]);
         $this->fakeClaude();
 
-        ChatbotKnowledge::create(['title' => 'Jatah Cuti', 'content' => 'Cuti 12 hari.', 'scope' => 'all']);
-        ChatbotKnowledge::create(['title' => 'Rahasia HC', 'content' => 'Struktur gaji internal.', 'scope' => 'hr']);
-        ChatbotKnowledge::create(['title' => 'Untuk Atasan', 'content' => 'Panduan approval.', 'scope' => 'hr_manager']);
+        ChatbotKnowledge::create(['title' => 'Jatah Cuti', 'content' => 'Cuti 12 hari.']);
+        ChatbotKnowledge::create(['title' => 'Panduan HC', 'content' => 'Struktur komponen tunjangan.']);
+        ChatbotKnowledge::create(['title' => 'Untuk Atasan', 'content' => 'Panduan approval.']);
 
-        $this->actingAs(User::factory()->create(['role' => 'staff']))
-            ->postJson('/api/chatbot/send', ['messages' => [['role' => 'user', 'content' => self::PERTANYAAN]]])
-            ->assertOk();
+        foreach (['staff', 'hr', 'manager'] as $role) {
+            $this->actingAs(User::factory()->create(['role' => $role]))
+                ->postJson('/api/chatbot/send', ['messages' => [['role' => 'user', 'content' => self::PERTANYAAN]]])
+                ->assertOk();
 
-        $prompt = $this->sentSystemPrompt();
-        $this->assertStringContainsString('Cuti 12 hari.', $prompt);
-        $this->assertStringNotContainsString('Struktur gaji internal.', $prompt);
-        $this->assertStringNotContainsString('Panduan approval.', $prompt);
-    }
-
-    public function test_hr_menerima_pengetahuan_hr_dan_hr_manager(): void
-    {
-        // Sama seperti di atas: yang diuji cakupan peran, bukan pencarian.
-        config(['chatbot.retrieval.enabled' => false]);
-        $this->fakeClaude();
-
-        ChatbotKnowledge::create(['title' => 'Rahasia HC', 'content' => 'Struktur gaji internal.', 'scope' => 'hr']);
-        ChatbotKnowledge::create(['title' => 'Untuk Atasan', 'content' => 'Panduan approval.', 'scope' => 'hr_manager']);
-
-        $this->actingAs(User::factory()->create(['role' => 'hr']))
-            ->postJson('/api/chatbot/send', ['messages' => [['role' => 'user', 'content' => self::PERTANYAAN]]])
-            ->assertOk();
-
-        $prompt = $this->sentSystemPrompt();
-        $this->assertStringContainsString('Struktur gaji internal.', $prompt);
-        $this->assertStringContainsString('Panduan approval.', $prompt);
+            $prompt = $this->sentSystemPrompt();
+            $this->assertStringContainsString('Cuti 12 hari.', $prompt, $role);
+            $this->assertStringContainsString('Struktur komponen tunjangan.', $prompt, $role);
+            $this->assertStringContainsString('Panduan approval.', $prompt, $role);
+        }
     }
 
     public function test_pengetahuan_nonaktif_tidak_ikut_terkirim(): void
     {
         $this->fakeClaude();
 
-        ChatbotKnowledge::create(['title' => 'Lama', 'content' => 'Kebijakan usang.', 'scope' => 'all', 'is_active' => false]);
+        ChatbotKnowledge::create(['title' => 'Lama', 'content' => 'Kebijakan usang.', 'is_active' => false]);
 
         $this->actingAs(User::factory()->create())
             ->postJson('/api/chatbot/send', ['messages' => [['role' => 'user', 'content' => self::PERTANYAAN]]])

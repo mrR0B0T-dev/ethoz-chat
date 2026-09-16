@@ -91,18 +91,8 @@
             <div class="col">
             <section class="card card--kb" id="sec-kb">
                 <h2>Basis Pengetahuan</h2>
-                <p class="desc">Unggah dokumen (kebijakan, jobdesc, struktur organisasi) atau tambah manual. Atur akses
-                    per peran.</p>
-
-                <div class="row row--spaced">
-                    <span class="muted small">Akses dokumen yang diunggah:</span>
-                    <select class="in in--auto" id="upScope">
-                        <option value="all">Semua pegawai</option>
-                        <option value="hr">HC saja</option>
-                        <option value="manager">Manager saja</option>
-                        <option value="hr_manager">HC &amp; Manager</option>
-                    </select>
-                </div>
+                <p class="desc">Unggah dokumen (kebijakan, jobdesc, struktur organisasi) atau tambah manual. Semua yang
+                    tercantum di sini bisa ditanyakan oleh seluruh pegawai.</p>
 
                 <input type="file" id="fileInput" accept=".pdf,.docx,.txt,.md,.csv,.png,.jpg,.jpeg,.webp,.bmp,.tif,.tiff"
                     multiple class="is-hidden">
@@ -204,15 +194,9 @@
             <p class="desc">Instruksi yang benar-benar diterima AI, dirakit dari data yang sudah tersimpan.
                 Simpan pengaturan lebih dulu agar perubahan terbaru ikut terlihat.</p>
             <div class="row">
-                <span class="muted small">Lihat sebagai peran:</span>
-                <select class="in in--auto" id="pvRole">
-                    <option value="staff">Staff / Pegawai</option>
-                    <option value="hr">HC</option>
-                    <option value="manager">Manager</option>
-                </select>
                 <button class="btn sm" id="pvBtn">Muat pratinjau</button>
             </div>
-            <pre class="out idle" id="pvOut">Belum dimuat — pilih peran lalu klik “Muat pratinjau”.</pre>
+            <pre class="out idle" id="pvOut">Belum dimuat — klik “Muat pratinjau”.</pre>
         </section>
         </div>
         </div>
@@ -233,23 +217,6 @@
             const ACCEPT = {
                 'Accept': 'application/json'
             };
-            const SCOPES = [{
-                    id: 'all',
-                    label: 'Semua pegawai'
-                },
-                {
-                    id: 'hr',
-                    label: 'HC saja'
-                },
-                {
-                    id: 'manager',
-                    label: 'Manager saja'
-                },
-                {
-                    id: 'hr_manager',
-                    label: 'HC & Manager'
-                }
-            ];
             let KB = [];
 
             const escHtml = s => String(s).replace(/[&<>]/g, c => ({
@@ -415,11 +382,6 @@
               </div>
               ${e.source === 'document' ? `<div class="muted small kb-meta">${escHtml(e.file_name || '')} · ${(e.content || '').length} karakter</div>` : ''}
               ${e.status_message ? `<div class="small kb-note ${e.status === 'failed' ? 'bad' : ''}">${escHtml(e.status_message)}</div>` : ''}
-              <div class="row"><span class="muted small">Akses:</span>
-                <select class="in kb-scope">
-                  ${SCOPES.map(s => `<option value="${s.id}" ${e.scope === s.id ? 'selected' : ''}>${s.label}</option>`).join('')}
-                </select>
-              </div>
               ${isPending(e)
                   ? `<div class="proc"><span class="spin"></span>Teks sedang diambil dari berkas — daftar ini menyegarkan sendiri.</div>`
                   : `<textarea class="in kb-content" rows="${e.source === 'document' ? 4 : 3}" placeholder="${e.status === 'failed' ? 'Ekstraksi gagal — tempel teksnya di sini bila ingin tetap dipakai…' : 'Isi informasi…'}">${escHtml(e.content || '')}</textarea>
@@ -432,7 +394,6 @@
                 const payload = {
                     title: card.querySelector('.kb-title').value.trim(),
                     content: card.querySelector('.kb-content').value,
-                    scope: card.querySelector('.kb-scope').value,
                     is_active: true,
                 };
                 await busy(btn, 'Menyimpan…', async () => {
@@ -481,7 +442,6 @@
             async function uploadDoc(file) {
                 const fd = new FormData();
                 fd.append('file', file);
-                fd.append('scope', document.getElementById('upScope').value);
                 toast('Mengunggah ' + file.name + '…');
                 try {
                     const res = await fetch(`${base}/documents`, {
@@ -589,11 +549,10 @@
 
             // ---- Pratinjau ----
             async function preview(ev) {
-                const role = document.getElementById('pvRole').value;
                 const out = document.getElementById('pvOut');
                 await busy(ev.currentTarget, 'Memuat…', async () => {
                     try {
-                        const r = await api(`${base}/preview?role=${role}`, {
+                        const r = await api(`${base}/preview`, {
                             headers: ACCEPT
                         });
                         out.textContent = r.prompt;
@@ -620,7 +579,6 @@
                 KB.push({
                     id: null,
                     title: '',
-                    scope: 'all',
                     content: '',
                     source: 'manual'
                 });

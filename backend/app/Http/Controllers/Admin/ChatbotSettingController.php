@@ -4,7 +4,6 @@ namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Models\ChatbotSetting;
-use App\Models\User;
 use App\Services\ChatbotService;
 use Illuminate\Http\Request;
 
@@ -42,20 +41,14 @@ class ChatbotSettingController extends Controller
     }
 
     /**
-     * Pratinjau system prompt yang diterima AI untuk sebuah peran.
-     * Membaca data yang SUDAH tersimpan, jadi simpan pengaturan dulu.
+     * Pratinjau system prompt yang diterima AI.
+     *
+     * Membaca data yang SUDAH tersimpan, jadi simpan pengaturan dulu. Sama
+     * untuk semua pegawai — tidak ada lagi pratinjau per peran sejak
+     * pembatasan akses dihapus.
      */
-    public function preview(Request $r, ChatbotService $service)
+    public function preview(ChatbotService $service)
     {
-        $data = $r->validate([
-            'role' => 'nullable|in:staff,hr,manager,admin',
-        ]);
-
-        // User tiruan yang tidak disimpan ke database — hanya perannya yang
-        // dipakai ChatbotService untuk memfilter basis pengetahuan.
-        $preview = new User;
-        $preview->role = $data['role'] ?? 'staff';
-
-        return response()->json(['prompt' => $service->buildSystemPrompt($preview)]);
+        return response()->json(['prompt' => $service->buildSystemPrompt()]);
     }
 }

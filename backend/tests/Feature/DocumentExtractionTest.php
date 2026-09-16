@@ -349,7 +349,7 @@ class DocumentExtractionTest extends TestCase
         $upload = new UploadedFile($path, 'memo-cuti-besar.docx', null, null, true);
 
         $this->actingAs($this->admin())
-            ->post('/api/admin/chatbot/documents', ['file' => $upload, 'scope' => 'all'])
+            ->post('/api/admin/chatbot/documents', ['file' => $upload])
             ->assertAccepted();
 
         $entry = ChatbotKnowledge::firstOrFail();
@@ -366,7 +366,6 @@ class DocumentExtractionTest extends TestCase
         $this->actingAs($this->admin())
             ->post('/api/admin/chatbot/documents', [
                 'file' => UploadedFile::fake()->createWithContent('sop.txt', 'Isi kebijakan.'),
-                'scope' => 'hr',
             ])
             ->assertAccepted()
             ->assertJsonPath('status', ChatbotKnowledge::STATUS_QUEUED);
@@ -395,7 +394,6 @@ class DocumentExtractionTest extends TestCase
         $entry = ChatbotKnowledge::create([
             'title' => 'Pindaian Rapat',
             'content' => '',
-            'scope' => 'all',
             'source' => 'document',
             'status' => ChatbotKnowledge::STATUS_QUEUED,
         ]);
@@ -417,7 +415,6 @@ class DocumentExtractionTest extends TestCase
         ChatbotKnowledge::create([
             'title' => 'Struktur Organisasi',
             'content' => '',
-            'scope' => 'all',
             'source' => 'document',
             'file_name' => 'struktur.png',
             'status' => ChatbotKnowledge::STATUS_PROCESSING,
@@ -540,7 +537,7 @@ class DocumentExtractionTest extends TestCase
         $upload = UploadedFile::fake()->createWithContent('kebijakan-besar.txt', $besar);
 
         $this->actingAs($this->admin())
-            ->post('/api/admin/chatbot/documents', ['file' => $upload, 'scope' => 'all'])
+            ->post('/api/admin/chatbot/documents', ['file' => $upload])
             ->assertAccepted();
 
         $entry = ChatbotKnowledge::firstOrFail();
@@ -554,7 +551,6 @@ class DocumentExtractionTest extends TestCase
         $entry = ChatbotKnowledge::create([
             'title' => 'Panduan Pakaian Kerja',
             'content' => 'awal',
-            'scope' => 'all',
         ]);
 
         // Tanpa titik-spasi di ujung: middleware TrimStrings memangkas spasi
@@ -565,7 +561,6 @@ class DocumentExtractionTest extends TestCase
             ->putJson("/api/admin/chatbot/knowledge/{$entry->id}", [
                 'title' => 'Panduan Pakaian Kerja',
                 'content' => $panjang,
-                'scope' => 'all',
                 'is_active' => true,
             ])
             ->assertOk();
@@ -580,7 +575,7 @@ class DocumentExtractionTest extends TestCase
         $upload = UploadedFile::fake()->image('struktur-organisasi.png', 600, 400);
 
         $this->actingAs($this->admin())
-            ->post('/api/admin/chatbot/documents', ['file' => $upload, 'scope' => 'all'])
+            ->post('/api/admin/chatbot/documents', ['file' => $upload])
             ->assertAccepted();
 
         // Unggahannya tidak dibatalkan — admin melihat sebabnya pada entrinya.
@@ -596,7 +591,6 @@ class DocumentExtractionTest extends TestCase
         $this->actingAs($this->admin())
             ->post('/api/admin/chatbot/documents', [
                 'file' => UploadedFile::fake()->image('struktur-organisasi.jpg', 800, 600),
-                'scope' => 'all',
             ])
             ->assertAccepted();
 
@@ -670,14 +664,13 @@ class DocumentExtractionTest extends TestCase
             ChatbotKnowledge::create([
                 'title' => "Dokumen $i",
                 'content' => str_repeat("isi panjang dokumen $i. ", 200), // ±4.400 karakter
-                'scope' => 'all',
             ]);
         }
 
         Log::spy();
 
         $prompt = app(ChatbotService::class)
-            ->buildSystemPrompt(User::factory()->create(['role' => 'staff']));
+            ->buildSystemPrompt();
 
         // Yang dibatasi anggaran adalah blok <KONTEKS>; instruksi dasar
         // panjangnya tetap dan tidak ikut dihitung.
@@ -701,11 +694,11 @@ class DocumentExtractionTest extends TestCase
 
     public function test_seluruh_pengetahuan_ikut_saat_masih_di_bawah_anggaran(): void
     {
-        ChatbotKnowledge::create(['title' => 'Cuti', 'content' => 'Cuti tahunan 12 hari.', 'scope' => 'all']);
-        ChatbotKnowledge::create(['title' => 'Presensi', 'content' => 'Jam kerja 08.00-17.00.', 'scope' => 'all']);
+        ChatbotKnowledge::create(['title' => 'Cuti', 'content' => 'Cuti tahunan 12 hari.']);
+        ChatbotKnowledge::create(['title' => 'Presensi', 'content' => 'Jam kerja 08.00-17.00.']);
 
         $prompt = app(ChatbotService::class)
-            ->buildSystemPrompt(User::factory()->create(['role' => 'staff']));
+            ->buildSystemPrompt();
 
         $this->assertStringContainsString('Cuti tahunan 12 hari.', $prompt);
         $this->assertStringContainsString('Jam kerja 08.00-17.00.', $prompt);

@@ -34,7 +34,6 @@ class ChatbotMonitorTest extends TestCase
             ChatbotKnowledge::create([
                 'title' => 'Panduan Cuti',
                 'content' => 'Cuti tahunan diberikan sebanyak 12 (dua belas) hari kerja dalam satu tahun.',
-                'scope' => 'all',
             ]);
         }
     }
@@ -70,7 +69,7 @@ class ChatbotMonitorTest extends TestCase
     public function test_percakapan_dan_metrik_tersimpan(): void
     {
         $this->fakeClaude();
-        ChatbotKnowledge::create(['title' => 'Panduan Cuti', 'content' => 'Cuti tahunan 12 hari kerja.', 'scope' => 'all']);
+        ChatbotKnowledge::create(['title' => 'Panduan Cuti', 'content' => 'Cuti tahunan 12 hari kerja.']);
 
         $user = User::factory()->create(['role' => 'staff']);
         $response = $this->ask($user, 'Berapa hak cuti tahunan?')->assertOk();
@@ -117,7 +116,7 @@ class ChatbotMonitorTest extends TestCase
     public function test_pertanyaan_tanpa_pengetahuan_ditandai_sebagai_celah(): void
     {
         $this->fakeClaude('Maaf, informasinya belum tersedia.');
-        ChatbotKnowledge::create(['title' => 'Panduan Cuti', 'content' => 'Cuti tahunan 12 hari.', 'scope' => 'all']);
+        ChatbotKnowledge::create(['title' => 'Panduan Cuti', 'content' => 'Cuti tahunan 12 hari.']);
 
         $this->ask(User::factory()->create(), 'Berapa harga saham perusahaan?')->assertOk();
 
@@ -176,7 +175,7 @@ class ChatbotMonitorTest extends TestCase
     public function test_metrik_merangkum_pemakaian(): void
     {
         $this->fakeClaude();
-        ChatbotKnowledge::create(['title' => 'Panduan Cuti', 'content' => 'Cuti tahunan 12 hari kerja.', 'scope' => 'all']);
+        ChatbotKnowledge::create(['title' => 'Panduan Cuti', 'content' => 'Cuti tahunan 12 hari kerja.']);
 
         $user = User::factory()->create(['role' => 'staff']);
         $id = $this->ask($user, 'Berapa hak cuti tahunan?')->json('message_id');
@@ -283,7 +282,7 @@ class ChatbotMonitorTest extends TestCase
     public function test_daftar_percakapan_bisa_disaring_ke_yang_bermasalah(): void
     {
         $this->fakeClaude();
-        ChatbotKnowledge::create(['title' => 'Panduan Cuti', 'content' => 'Cuti tahunan 12 hari kerja.', 'scope' => 'all']);
+        ChatbotKnowledge::create(['title' => 'Panduan Cuti', 'content' => 'Cuti tahunan 12 hari kerja.']);
 
         $user = User::factory()->create();
         $this->ask($user, 'Berapa hak cuti tahunan?');       // lancar

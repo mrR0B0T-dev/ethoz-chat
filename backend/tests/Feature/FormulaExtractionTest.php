@@ -4,7 +4,6 @@ namespace Tests\Feature;
 
 use App\Jobs\ExtractDocumentText;
 use App\Models\ChatbotKnowledge;
-use App\Models\User;
 use App\Services\ChatbotService;
 use App\Services\DocumentTextExtractor;
 use App\Services\FormulaReader;
@@ -325,7 +324,6 @@ class FormulaExtractionTest extends TestCase
         $entry = ChatbotKnowledge::create([
             'title' => 'Peraturan Disiplin',
             'content' => '',
-            'scope' => 'all',
             'source' => 'document',
             'file_name' => 'aturan.docx',
             'char_count' => 0,
@@ -479,12 +477,9 @@ class FormulaExtractionTest extends TestCase
         ChatbotKnowledge::create([
             'title' => 'Potongan Gaji Keterlambatan',
             'content' => $this->extractor()->extract($path, 'docx'),
-            'scope' => 'all',
         ]);
 
-        $prompt = app(ChatbotService::class)->buildSystemPrompt(
-            User::factory()->create(['role' => 'staff']),
-            'Berapa potongan gaji kalau saya terlambat masuk?',
+        $prompt = app(ChatbotService::class)->buildSystemPrompt('Berapa potongan gaji kalau saya terlambat masuk?',
         );
 
         // Kedua kelas pegawai ikut: menampilkan satu saja membuat separuh
@@ -504,9 +499,7 @@ class FormulaExtractionTest extends TestCase
 
     public function test_prompt_mengajarkan_cara_menampilkan_rumus(): void
     {
-        $prompt = app(ChatbotService::class)->buildSystemPrompt(
-            User::factory()->create(['role' => 'staff']),
-        );
+        $prompt = app(ChatbotService::class)->buildSystemPrompt();
 
         $this->assertStringContainsString('# FORMULAS', $prompt);
 

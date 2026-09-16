@@ -2,7 +2,7 @@
 
 Prototipe dua sisi dalam satu berkas React (`ethoz-chatbot-system.jsx`):
 
-- **Konsol Admin** — kelola identitas bot, basis pengetahuan (unggah dokumen atau input manual), akses per peran, batasan, dan gaya bahasa. Semua pengaturan tampil sebagai pratinjau *system prompt* yang berubah langsung.
+- **Konsol Admin** — kelola identitas bot, basis pengetahuan (unggah dokumen atau input manual), batasan, dan gaya bahasa. Semua pengaturan tampil sebagai pratinjau *system prompt* yang berubah langsung.
 - **Tampilan Pegawai** — chat yang mengikuti pengaturan admin dan peran pegawai yang sedang login.
 
 ## Catatan penting

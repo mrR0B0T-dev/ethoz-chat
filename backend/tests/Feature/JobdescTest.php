@@ -3,7 +3,6 @@
 namespace Tests\Feature;
 
 use App\Models\ChatbotKnowledge;
-use App\Models\User;
 use App\Services\ChatbotService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
@@ -61,14 +60,13 @@ class JobdescTest extends TestCase
         ChatbotKnowledge::create([
             'title' => 'JOBDESC PT BDP 2026 - BATCH 1',
             'content' => $auditor.$driver,
-            'scope' => 'all',
         ]);
     }
 
     protected function promptFor(string $question, string $role = 'staff'): string
     {
         return app(ChatbotService::class)
-            ->buildSystemPrompt(User::factory()->create(['role' => $role]), $question);
+            ->buildSystemPrompt($question);
     }
 
     /** Potongan blok konteks saja — offset strrpos() berbasis byte. */
@@ -129,7 +127,6 @@ class JobdescTest extends TestCase
         ChatbotKnowledge::create([
             'title' => 'Panduan Cuti',
             'content' => 'Cuti tahunan diberikan sebanyak 12 (dua belas) hari kerja.',
-            'scope' => 'all',
         ]);
 
         $konteks = $this->konteks($this->promptFor('berapa hak cuti tahunan?'));
@@ -151,23 +148,6 @@ class JobdescTest extends TestCase
         $this->assertStringNotContainsString('_jd', $konteks);
     }
 
-    public function test_batas_peran_tetap_berlaku_pada_mode_jabatan(): void
-    {
-        // Mode jabatan melewati jalur pencarian biasa — pastikan ia tidak ikut
-        // melewati penyaringan peran.
-        ChatbotKnowledge::create([
-            'title' => 'JOBDESC RAHASIA',
-            'content' => $this->halaman('Chief Auditor', 'Internal Audit', 'Wewenang khusus direksi.'),
-            'scope' => 'hr',
-        ]);
-
-        $staff = $this->konteks($this->promptFor('job description Chief Auditor', 'staff'));
-        $this->assertStringNotContainsString('Wewenang khusus direksi', $staff);
-
-        $hr = $this->konteks($this->promptFor('job description Chief Auditor', 'hr'));
-        $this->assertStringContainsString('Wewenang khusus direksi', $hr);
-    }
-
     public function test_blok_jabatan_yang_tidak_muat_dibuang_utuh(): void
     {
         // Judul jabatan yang sama dipakai dua unit. Kepala yang berurutan
@@ -187,7 +167,6 @@ Akses catatan keuangan cabang.
 "
                     .str_repeat("Rincian tambahan cabang.
 ", 200)),
-            'scope' => 'all',
         ]);
 
         config(['chatbot.jobdesc.char_budget' => 1000]);
@@ -214,7 +193,6 @@ Akses catatan keuangan.
 "
                 .str_repeat("Rincian panjang.
 ", 500)),
-            'scope' => 'all',
         ]);
 
         config(['chatbot.jobdesc.char_budget' => 2000]);

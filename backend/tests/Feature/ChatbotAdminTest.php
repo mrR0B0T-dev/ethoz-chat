@@ -95,7 +95,6 @@ class ChatbotAdminTest extends TestCase
             ->postJson('/api/admin/chatbot/knowledge', [
                 'title' => 'Jatah Cuti',
                 'content' => 'Cuti tahunan 12 hari.',
-                'scope' => 'all',
             ])
             ->assertCreated()
             ->json();
@@ -111,7 +110,6 @@ class ChatbotAdminTest extends TestCase
             ->putJson("/api/admin/chatbot/knowledge/{$created['id']}", [
                 'title' => 'Jatah Cuti 2026',
                 'content' => 'Cuti tahunan 14 hari.',
-                'scope' => 'hr_manager',
                 'is_active' => false,
             ])
             ->assertOk();
@@ -119,23 +117,11 @@ class ChatbotAdminTest extends TestCase
         $this->assertDatabaseHas('chatbot_knowledge', [
             'id' => $created['id'],
             'title' => 'Jatah Cuti 2026',
-            'scope' => 'hr_manager',
             'is_active' => false,
         ]);
 
         $this->actingAs($admin)->deleteJson("/api/admin/chatbot/knowledge/{$created['id']}")->assertNoContent();
         $this->assertDatabaseCount('chatbot_knowledge', 0);
-    }
-
-    public function test_pengetahuan_menolak_scope_tak_dikenal(): void
-    {
-        $this->actingAs($this->admin())
-            ->postJson('/api/admin/chatbot/knowledge', [
-                'title' => 'Uji',
-                'content' => 'Isi',
-                'scope' => 'direksi',
-            ])
-            ->assertJsonValidationErrors('scope');
     }
 
     public function test_unggah_dokumen_teks_menjadi_basis_pengetahuan(): void
@@ -147,12 +133,10 @@ class ChatbotAdminTest extends TestCase
         $this->actingAs($this->admin())
             ->post('/api/admin/chatbot/documents', [
                 'file' => UploadedFile::fake()->createWithContent('kebijakan-cuti.txt', $isi),
-                'scope' => 'all',
             ])
             ->assertAccepted()
             ->assertJson([
                 'title' => 'kebijakan-cuti',
-                'scope' => 'all',
                 'source' => 'document',
                 'file_name' => 'kebijakan-cuti.txt',
                 'is_active' => true,
@@ -173,7 +157,6 @@ class ChatbotAdminTest extends TestCase
         $this->actingAs($this->admin())
             ->post('/api/admin/chatbot/documents', [
                 'file' => UploadedFile::fake()->createWithContent('kosong.txt', '   '),
-                'scope' => 'all',
             ])
             ->assertAccepted();
 
@@ -188,7 +171,6 @@ class ChatbotAdminTest extends TestCase
         ChatbotKnowledge::create([
             'title' => 'Panduan Lembur',
             'content' => '',
-            'scope' => 'all',
             'source' => 'document',
             'status' => ChatbotKnowledge::STATUS_QUEUED,
         ]);
@@ -196,14 +178,13 @@ class ChatbotAdminTest extends TestCase
         ChatbotKnowledge::create([
             'title' => 'Pindaian Rusak',
             'content' => '',
-            'scope' => 'all',
             'source' => 'document',
             'status' => ChatbotKnowledge::STATUS_FAILED,
             'status_message' => 'Tidak ada teks yang terbaca di dalam gambar ini.',
         ]);
 
         $prompt = app(ChatbotService::class)
-            ->buildSystemPrompt(User::factory()->create(['role' => 'staff']));
+            ->buildSystemPrompt();
 
         $this->assertStringNotContainsString('Panduan Lembur', $prompt);
         // Alasan kegagalan untuk admin, bukan bahan jawaban bot.
@@ -217,7 +198,6 @@ class ChatbotAdminTest extends TestCase
         $this->actingAs($this->admin())
             ->post('/api/admin/chatbot/documents', [
                 'file' => UploadedFile::fake()->create('arsip.zip', 10, 'application/zip'),
-                'scope' => 'all',
             ])
             ->assertJsonValidationErrors('file');
     }
@@ -227,12 +207,11 @@ class ChatbotAdminTest extends TestCase
         $this->actingAs($this->admin())
             ->post('/api/admin/chatbot/documents', [
                 'file' => UploadedFile::fake()->createWithContent('sop-lembur.txt', 'Lembur wajib disetujui manager.'),
-                'scope' => 'all',
             ])
             ->assertAccepted();
 
         $prompt = app(ChatbotService::class)
-            ->buildSystemPrompt(User::factory()->create(['role' => 'staff']));
+            ->buildSystemPrompt();
 
         // Isinya masuk; namanya sengaja tidak — jawaban dikelompokkan per
         // Perihal, dan nama berkas tidak pernah dikirim ke model.
@@ -240,27 +219,20 @@ class ChatbotAdminTest extends TestCase
         $this->assertStringNotContainsString('sop-lembur', $prompt);
     }
 
-    public function test_pratinjau_menampilkan_system_prompt_sesuai_peran(): void
+    public function test_pratinjau_menampilkan_seluruh_basis_pengetahuan(): void
     {
-        ChatbotKnowledge::create(['title' => 'Umum', 'content' => 'Cuti 12 hari.', 'scope' => 'all']);
-        ChatbotKnowledge::create(['title' => 'Rahasia HC', 'content' => 'Struktur gaji internal.', 'scope' => 'hr']);
+        ChatbotKnowledge::create(['title' => 'Umum', 'content' => 'Cuti 12 hari.']);
+        ChatbotKnowledge::create(['title' => 'Panduan HC', 'content' => 'Struktur komponen tunjangan.']);
 
-        // Peran bawaan (staff) tidak melihat pengetahuan khusus HC.
-        $staffPrompt = $this->actingAs($this->admin())
+        $prompt = $this->actingAs($this->admin())
             ->getJson('/api/admin/chatbot/preview')
             ->assertOk()
             ->json('prompt');
 
-        $this->assertStringContainsString('Cuti 12 hari.', $staffPrompt);
-        $this->assertStringNotContainsString('Struktur gaji internal.', $staffPrompt);
-
-        // Peran HC melihat keduanya.
-        $hrPrompt = $this->actingAs($this->admin())
-            ->getJson('/api/admin/chatbot/preview?role=hr')
-            ->assertOk()
-            ->json('prompt');
-
-        $this->assertStringContainsString('Struktur gaji internal.', $hrPrompt);
+        // Tidak ada lagi pratinjau per peran: yang dilihat admin adalah persis
+        // yang diterima setiap pegawai.
+        $this->assertStringContainsString('Cuti 12 hari.', $prompt);
+        $this->assertStringContainsString('Struktur komponen tunjangan.', $prompt);
     }
 
     public function test_pratinjau_tidak_membuat_user_baru(): void
@@ -268,16 +240,9 @@ class ChatbotAdminTest extends TestCase
         $admin = $this->admin();
         $jumlahUser = User::count();
 
-        $this->actingAs($admin)->getJson('/api/admin/chatbot/preview?role=manager')->assertOk();
+        $this->actingAs($admin)->getJson('/api/admin/chatbot/preview')->assertOk();
 
         $this->assertSame($jumlahUser, User::count());
-    }
-
-    public function test_pratinjau_menolak_peran_tak_dikenal(): void
-    {
-        $this->actingAs($this->admin())
-            ->getJson('/api/admin/chatbot/preview?role=direksi')
-            ->assertJsonValidationErrors('role');
     }
 
     public function test_pratinjau_tertutup_untuk_pegawai_biasa(): void
@@ -311,14 +276,10 @@ class ChatbotAdminTest extends TestCase
 
     public function test_pengetahuan_kosong_diberi_penanda(): void
     {
-        ChatbotKnowledge::create(['title' => 'HC only', 'content' => 'rahasia', 'scope' => 'hr']);
+        $prompt = app(ChatbotService::class)->buildSystemPrompt();
 
-        $prompt = app(ChatbotService::class)
-            ->buildSystemPrompt(User::factory()->create(['role' => 'staff']));
-
-        // Tidak ada dokumen yang boleh diakses peran ini => blok konteks kosong,
-        // dan Aturan 6 yang mengambil alih.
+        // Belum ada dokumen sama sekali => blok konteks kosong, dan Aturan 6
+        // yang mengambil alih.
         $this->assertStringContainsString("<KONTEKS>\n</KONTEKS>", $prompt);
-        $this->assertStringNotContainsString('rahasia', $prompt);
     }
 }
