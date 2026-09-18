@@ -119,7 +119,23 @@
                     </div>
                 </div>
 
+                {{-- Kategori untuk berkas yang diunggah berikutnya. Kosong = ditebak
+                     dari judul/nama berkas (ChatbotKnowledge::inferCategory); tiap
+                     entri tetap bisa diubah kategorinya dari kartunya. --}}
+                <div class="upload-cat">
+                    <label class="lbl" for="uploadCategory">Kategori unggahan berikutnya</label>
+                    <select class="in" id="uploadCategory">
+                        <option value="">Otomatis — tebak dari nama berkas</option>
+                        @foreach (\App\Models\ChatbotKnowledge::categories() as $key => $label)
+                            <option value="{{ $key }}">{{ $label }}</option>
+                        @endforeach
+                    </select>
+                </div>
+
                 <div id="queueWarning" class="queue-warning" role="alert" hidden></div>
+
+                {{-- Saringan kategori; diisi renderFilters() dengan jumlah per kategori. --}}
+                <div class="kb-filters" id="kbFilters" role="group" aria-label="Saring kategori" hidden></div>
 
                 <div id="kbList"></div>
                 <button class="add" id="addManual">+ Tambah manual</button>
@@ -218,6 +234,12 @@
                 'Accept': 'application/json'
             };
             let KB = [];
+
+            // Kategori dokumen: kunci => label, urutan tampil dari config.
+            const CATEGORIES = @json(\App\Models\ChatbotKnowledge::categories());
+            const CATEGORY_DEFAULT = @json(\App\Models\ChatbotKnowledge::CATEGORY_DEFAULT);
+            // '' = semua kategori.
+            let kbFilter = '';
 
             const escHtml = s => String(s).replace(/[&<>]/g, c => ({
                 '&': '&amp;',
@@ -334,6 +356,44 @@
                     '<span class="badge doc">Dokumen</span>' : '<span class="badge man">Manual</span>';
             }
 
+            const catLabel = k => CATEGORIES[k] ?? (k || CATEGORY_DEFAULT);
+
+            /* Pilihan kategori satu entri. Entri baru (belum punya id) boleh
+               memilih "Otomatis": server menebak dari judulnya saat disimpan. */
+            function catOptions(e) {
+                const current = e.category ?? CATEGORY_DEFAULT;
+                const auto = e.id ? '' : '<option value="">Otomatis (dari judul)</option>';
+                return auto + Object.entries(CATEGORIES).map(([k, label]) =>
+                    `<option value="${escAttr(k)}" ${k === current ? 'selected' : ''}>${escHtml(label)}</option>`
+                ).join('');
+            }
+
+            /* Keping saringan dengan jumlah per kategori — hanya kategori yang
+               terisi. Dengan ratusan entri jabatan, tanpa ini daftar kebijakan
+               tenggelam di bawahnya. */
+            function renderFilters() {
+                const box = document.getElementById('kbFilters');
+                const counts = {};
+                KB.forEach(e => {
+                    const k = e.category || CATEGORY_DEFAULT;
+                    counts[k] = (counts[k] || 0) + 1;
+                });
+                const keys = Object.keys(CATEGORIES).filter(k => counts[k]);
+                Object.keys(counts).filter(k => !CATEGORIES[k]).forEach(k => keys.push(k));
+
+                if (keys.length < 2) {
+                    box.hidden = true;
+                    kbFilter = '';
+                    return;
+                }
+                if (kbFilter && !counts[kbFilter]) kbFilter = '';
+
+                const chip = (k, label, n) =>
+                    `<button type="button" class="chip ${kbFilter === k ? 'on' : ''}" data-cat="${escAttr(k)}">${escHtml(label)}<span class="n">${n}</span></button>`;
+                box.innerHTML = chip('', 'Semua', KB.length) + keys.map(k => chip(k, catLabel(k), counts[k])).join('');
+                box.hidden = false;
+            }
+
             /* Status ekstraksi — dokumen besar/hasil pindai diproses di antrean,
                jadi entri bisa terlihat sebelum isinya siap. */
             const STATUS = {
@@ -367,16 +427,29 @@
 
             function renderKB() {
                 const list = document.getElementById('kbList');
+                renderFilters();
                 if (!KB.length) {
                     list.innerHTML =
                         '<div class="empty">Belum ada informasi tersimpan.<br>Unggah dokumen di atas atau tambah manual — bot hanya menjawab dari yang tercantum di sini.</div>';
                     return;
                 }
-                list.innerHTML = KB.map((e, i) => `
+
+                // data-idx tetap menunjuk ke posisi di KB, bukan posisi setelah
+                // disaring — saveEntry/delEntry membaca KB[idx].
+                const rows = KB.map((e, i) => ({ e, i }))
+                    .filter(({ e }) => !kbFilter || (e.category || CATEGORY_DEFAULT) === kbFilter);
+
+                if (!rows.length) {
+                    list.innerHTML = '<div class="empty">Tidak ada entri pada kategori ini.</div>';
+                    return;
+                }
+
+                list.innerHTML = rows.map(({ e, i }) => `
             <div class="kb" data-idx="${i}">
               <div class="kb-head">
                 ${badge(e.source || 'manual')}
                 ${statusBadge(e)}
+                <select class="in kb-cat" aria-label="Kategori" title="Kategori — tersimpan bersama tombol Simpan" ${isPending(e) ? 'disabled' : ''}>${catOptions(e)}</select>
                 <input class="in kb-title" value="${escAttr(e.title || '')}" placeholder="Judul informasi">
                 <button class="del kb-del" title="Hapus" aria-label="Hapus informasi">&#10005;</button>
               </div>
@@ -395,6 +468,8 @@
                     title: card.querySelector('.kb-title').value.trim(),
                     content: card.querySelector('.kb-content').value,
                     is_active: true,
+                    // '' (Otomatis) hanya ada pada entri baru: server menebaknya.
+                    category: card.querySelector('.kb-cat').value,
                 };
                 await busy(btn, 'Menyimpan…', async () => {
                     try {
@@ -442,6 +517,8 @@
             async function uploadDoc(file) {
                 const fd = new FormData();
                 fd.append('file', file);
+                const category = document.getElementById('uploadCategory').value;
+                if (category) fd.append('category', category);
                 toast('Mengunggah ' + file.name + '…');
                 try {
                     const res = await fetch(`${base}/documents`, {
@@ -575,12 +652,21 @@
                     document.getElementById('saveSettings').click();
                 }
             });
+            document.getElementById('kbFilters').addEventListener('click', e => {
+                const chip = e.target.closest('.chip');
+                if (!chip) return;
+                kbFilter = chip.dataset.cat;
+                renderKB();
+            });
             document.getElementById('addManual').addEventListener('click', () => {
+                // Entri baru selalu terlihat: saringan dilepas dulu.
+                kbFilter = '';
                 KB.push({
                     id: null,
                     title: '',
                     content: '',
-                    source: 'manual'
+                    source: 'manual',
+                    category: ''
                 });
                 renderKB();
                 const last = document.querySelector('#kbList .kb:last-child .kb-title');

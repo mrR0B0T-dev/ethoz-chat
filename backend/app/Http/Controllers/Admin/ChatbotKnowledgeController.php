@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Admin;
 use App\Http\Controllers\Controller;
 use App\Models\ChatbotKnowledge;
 use Illuminate\Http\Request;
+use Illuminate\Validation\Rule;
 
 class ChatbotKnowledgeController extends Controller
 {
@@ -15,9 +16,14 @@ class ChatbotKnowledgeController extends Controller
 
     public function store(Request $r)
     {
+        $data = $this->rules($r);
+
+        // Tanpa pilihan admin, kategori ditebak dari judulnya.
+        $data['category'] ??= ChatbotKnowledge::inferCategory($data['title']);
+
         // refresh() agar kolom bernilai bawaan DB (is_active, source, char_count)
         // ikut terkirim — bentuk JSON-nya jadi sama dengan index().
-        return ChatbotKnowledge::create($this->rules($r))->refresh();
+        return ChatbotKnowledge::create($data)->refresh();
     }
 
     public function update(Request $r, ChatbotKnowledge $knowledge)
@@ -32,6 +38,11 @@ class ChatbotKnowledgeController extends Controller
         }
 
         $data['char_count'] = mb_strlen($data['content']);
+
+        // Kategori yang tidak dikirim tetap seperti semula — bukan dikosongkan.
+        if (array_key_exists('category', $data) && $data['category'] === null) {
+            unset($data['category']);
+        }
 
         $knowledge->update($data);
 
@@ -53,6 +64,7 @@ class ChatbotKnowledgeController extends Controller
             // tidak bisa disunting ulang — dokumen wajar saja melampauinya.
             'content' => 'required|string|max:'.config('chatbot.content_max_chars'),
             'is_active' => 'boolean',
+            'category' => ['nullable', 'string', Rule::in(ChatbotKnowledge::categoryKeys())],
         ]);
     }
 }

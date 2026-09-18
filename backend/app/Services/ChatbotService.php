@@ -52,7 +52,14 @@ class ChatbotService
 
         // ready(): entri yang masih diantre/di-OCR belum punya isi, dan entri
         // gagal hanya memuat alasan kegagalan — keduanya tidak boleh ikut.
-        $allowed = ChatbotKnowledge::ready()->get();
+        //
+        // Dengan pertanyaan, yang dimuat hanya KANDIDAT dari indeks FULLTEXT
+        // (KnowledgeRetriever::candidates) — bukan seluruh basis pengetahuan,
+        // yang sejak berkas jobdesc dipecah per jabatan berukuran ±3,25 juta
+        // karakter. Pratinjau admin (tanpa pertanyaan) tetap memuat semuanya.
+        $allowed = $question === null || ! config('chatbot.retrieval.enabled')
+            ? ChatbotKnowledge::ready()->get()
+            : $this->retriever->candidates($question);
 
         [$konteks, $sources, $matched] = $this->knowledgeFor($allowed, $question);
 

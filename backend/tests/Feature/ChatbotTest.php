@@ -264,11 +264,11 @@ class ChatbotTest extends TestCase
     }
 
     /**
-     * Sejak Claude 4, Anthropic menolak permintaan yang menyertakan
-     * `temperature` DAN `top_p` sekaligus dengan 400 invalid_request_error —
-     * setiap pertanyaan jatuh ke balasan cadangan. Kirim salah satu saja.
+     * Claude Sonnet 5 menolak parameter sampling apa pun (`temperature`,
+     * `top_p`, `top_k`) dengan 400 invalid_request_error — setiap pertanyaan
+     * jatuh ke balasan cadangan. Jangan kirim satu pun.
      */
-    public function test_permintaan_tidak_menyertakan_temperature_dan_top_p_sekaligus(): void
+    public function test_permintaan_tidak_menyertakan_parameter_sampling(): void
     {
         $this->fakeClaude();
 
@@ -276,8 +276,9 @@ class ChatbotTest extends TestCase
             ->postJson('/api/chatbot/send', ['messages' => [['role' => 'user', 'content' => self::PERTANYAAN]]])
             ->assertOk();
 
-        Http::assertSent(fn (ClientRequest $r) => $r['temperature'] === 0
-            && ! array_key_exists('top_p', $r->data()));
+        Http::assertSent(fn (ClientRequest $r) => ! array_key_exists('temperature', $r->data())
+            && ! array_key_exists('top_p', $r->data())
+            && ! array_key_exists('top_k', $r->data()));
     }
 
     /**

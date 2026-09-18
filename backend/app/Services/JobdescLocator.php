@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\ChatbotKnowledge;
 use Illuminate\Support\Collection;
 
 /**
@@ -19,20 +20,22 @@ use Illuminate\Support\Collection;
  *   - lebih buruk lagi, potongan milik JABATAN LAIN ikut terbawa karena
  *     kebetulan mirip, sehingga tugas jabatan lain bisa tercampur.
  *
- * Karena itu jabatan diambil sebagai satu blok utuh: berkas dipotong pada
- * kepala halaman "Nama Jabatan : X", lalu seluruh halaman milik X digabung
- * kembali. Model menerima dokumen jabatan itu apa adanya, tanpa ada bagian
- * yang hilang dan tanpa kebocoran dari jabatan lain.
+ * Karena itu jabatan diambil sebagai satu blok utuh. Dua bentuk berkas
+ * dikenali (lihat spans()): berkas teks terstruktur yang memisahkan jabatan
+ * dengan "=====" dan baris "Nama jabatan: X" — sejak KnowledgeSplitter, satu
+ * entri per jabatan — serta berkas lama yang dipotong pada kepala halaman
+ * "Nama Jabatan : X". Model menerima dokumen jabatan itu apa adanya, tanpa
+ * ada bagian yang hilang dan tanpa kebocoran dari jabatan lain.
+ *
+ * $allowed yang diterima adalah kandidat dari KnowledgeRetriever::candidates()
+ * — entri yang memuat kata-kata pertanyaan — bukan seluruh basis pengetahuan.
+ * Jabatan yang namanya disebut tetapi entrinya tidak ikut kandidat dicari
+ * lewat judulnya, lihat withTitledPositions().
  */
 class JobdescLocator
 {
-    /**
-     * Kepala halaman Job Description, mis:
-     *   "Nama Jabatan : Auditor No. Dok : Form/BDP/011-00"
-     *
-     * Berhenti di "No. Dok" supaya nomor formulir tidak ikut menjadi nama.
-     */
-    private const HEADER = '/Nama Jabatan\s*:\s*(.+?)\s+No\.\s*Dok/u';
+    /** Kepala halaman Job Description format lama — lihat DocumentBlocks. */
+    private const HEADER = DocumentBlocks::LEGACY_HEADER;
 
     /**
      * Nama satu kata yang lebih pendek dari ini dianggap terlalu umum untuk
@@ -56,7 +59,7 @@ class JobdescLocator
             return null;
         }
 
-        $spans = $this->spans($allowed);
+        $spans = $this->spans($this->withTitledPositions($question, $allowed));
         if ($spans === []) {
             return null;
         }
@@ -125,11 +128,56 @@ class JobdescLocator
     }
 
     /**
+     * Tambahkan entri jabatan yang NAMANYA disebut di pertanyaan walau tidak
+     * termasuk kandidat FULLTEXT.
+     *
+     * Kandidat dipilih dari kata yang bisa diindeks. Nama seperti "Staff
+     * Administrasi BO MM" hampir seluruhnya kata umum ditambah singkatan dua
+     * huruf yang tidak diindeks (innodb_ft_min_token_size = 3), sehingga
+     * entrinya kalah peringkat dari puluhan "Staff Administrasi" lain dan
+     * pertanyaannya jatuh ke pencarian potongan — persis kegagalan yang
+     * mau dihindari kelas ini.
+     *
+     * Judul entri hasil pemecahan memuat namanya, dan judul SEMUA entri
+     * ringan untuk dimuat. Jadi nama dicocokkan dari judul dengan aturan
+     * yang sama seperti matchNames(), lalu hanya entri yang cocok yang
+     * dimuat isinya.
+     *
+     * @param  Collection<int, ChatbotKnowledge>  $allowed
+     * @return Collection<int, ChatbotKnowledge>
+     */
+    protected function withTitledPositions(string $question, Collection $allowed): Collection
+    {
+        $asked = $this->tokens($this->normalize($question));
+        if ($asked === []) {
+            return $allowed;
+        }
+
+        $ids = [];
+
+        foreach (ChatbotKnowledge::ready()->get(['id', 'title']) as $row) {
+            $name = DocumentBlocks::positionFromTitle((string) $row->title);
+
+            if ($name !== null && $this->nameScore($name, $asked) !== null) {
+                $ids[] = $row->id;
+            }
+        }
+
+        $ids = array_diff($ids, $allowed->pluck('id')->all());
+        if ($ids === []) {
+            return $allowed;
+        }
+
+        return $allowed->concat(ChatbotKnowledge::ready()->whereIn('id', $ids)->orderBy('id')->get());
+    }
+
+    /**
      * Pecah setiap entri menjadi blok per jabatan.
      *
-     * Kepala halaman berulang di SETIAP halaman jabatan yang sama, jadi
-     * kepala yang namanya sama dengan sebelumnya dianggap halaman lanjutan,
-     * bukan jabatan baru.
+     * Entri dipotong dulu pada baris "=====" (DocumentBlocks). Entri hasil
+     * pemecahan KnowledgeSplitter hanya punya satu blok; berkas utuh yang
+     * belum dipecah punya ratusan — keduanya jalan. Isi tiap blok lalu
+     * dibaca menurut formatnya, lihat positionsIn().
      *
      * @param  Collection<int, \App\Models\ChatbotKnowledge>  $allowed
      * @return list<array{id:string,title:string,version:string,name:string,norm:string,text:string}>
@@ -139,47 +187,78 @@ class JobdescLocator
         $out = [];
 
         foreach ($allowed as $entry) {
-            $content = (string) $entry->content;
+            $version = optional($entry->updated_at)->toDateString() ?? '-';
+            $n = 0;
 
-            if (! preg_match_all(self::HEADER, $content, $m, PREG_OFFSET_CAPTURE)) {
+            foreach (DocumentBlocks::split((string) $entry->content) as $block) {
+                foreach ($this->positionsIn($block) as $position) {
+                    $n++;
+
+                    $out[] = [
+                        'id' => sprintf('doc_%d_jd%02d', $entry->id, $n),
+                        'title' => (string) $entry->title,
+                        'version' => $version,
+                    ] + $position;
+                }
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * Jabatan-jabatan di dalam satu blok, beserta teks masing-masing.
+     *
+     * Format lama: SATU blok memuat banyak jabatan, masing-masing dibuka
+     * kepala halaman "Nama Jabatan : X No. Dok …". Kepala itu berulang di
+     * SETIAP halaman jabatan yang sama, jadi kepala yang namanya sama dengan
+     * sebelumnya dianggap halaman lanjutan, bukan jabatan baru.
+     *
+     * Format baru: satu blok = satu jabatan, dinamai pada baris
+     * "Nama jabatan: X". Blok tanpa baris itu (mis. daftar isi berkas)
+     * bukan jabatan dan dilewati.
+     *
+     * @return list<array{name:string, norm:string, text:string}>
+     */
+    protected function positionsIn(string $block): array
+    {
+        if (! preg_match_all(self::HEADER, $block, $m, PREG_OFFSET_CAPTURE)) {
+            $name = DocumentBlocks::positionName($block);
+            $norm = $name === null ? '' : $this->normalize($name);
+
+            return $norm === '' ? [] : [['name' => $name, 'norm' => $norm, 'text' => $block]];
+        }
+
+        $starts = [];
+        foreach ($m[1] as $i => $hit) {
+            $norm = $this->normalize($hit[0]);
+            if ($norm === '') {
                 continue;
             }
 
-            $version = optional($entry->updated_at)->toDateString() ?? '-';
-
-            $starts = [];
-            foreach ($m[1] as $i => $hit) {
-                $norm = $this->normalize($hit[0]);
-                if ($norm === '') {
-                    continue;
-                }
-
-                // Halaman lanjutan dari jabatan yang sama.
-                if ($starts !== [] && end($starts)['norm'] === $norm) {
-                    continue;
-                }
-
-                $starts[] = [
-                    'name' => trim($hit[0]),
-                    'norm' => $norm,
-                    // Offset preg_match_all dalam BYTE, dan "Nama Jabatan"
-                    // seluruhnya ASCII — jadi aman dipotong dengan substr().
-                    'at' => $m[0][$i][1],
-                ];
+            // Halaman lanjutan dari jabatan yang sama.
+            if ($starts !== [] && end($starts)['norm'] === $norm) {
+                continue;
             }
 
-            foreach ($starts as $i => $start) {
-                $end = $starts[$i + 1]['at'] ?? strlen($content);
+            $starts[] = [
+                'name' => trim($hit[0]),
+                'norm' => $norm,
+                // Offset preg_match_all dalam BYTE, dan "Nama Jabatan"
+                // seluruhnya ASCII — jadi aman dipotong dengan substr().
+                'at' => $m[0][$i][1],
+            ];
+        }
 
-                $out[] = [
-                    'id' => sprintf('doc_%d_jd%02d', $entry->id, $i + 1),
-                    'title' => (string) $entry->title,
-                    'version' => $version,
-                    'name' => $start['name'],
-                    'norm' => $start['norm'],
-                    'text' => substr($content, $start['at'], $end - $start['at']),
-                ];
-            }
+        $out = [];
+        foreach ($starts as $i => $start) {
+            $end = $starts[$i + 1]['at'] ?? strlen($block);
+
+            $out[] = [
+                'name' => $start['name'],
+                'norm' => $start['norm'],
+                'text' => substr($block, $start['at'], $end - $start['at']),
+            ];
         }
 
         return $out;
@@ -194,7 +273,17 @@ class JobdescLocator
      * biasa. Nama terpanjang menang supaya "Departement Head Internal Audit"
      * tidak kalah oleh nama yang lebih pendek.
      *
-     * @param  list<array{norm:string, ...}>  $spans
+     * Keterangan dalam kurung — "(HCS)", "(GM)", "(PPh)" — dikecualikan dari
+     * syarat itu, lihat nameTokens(). Bila pengguna MENGETIK keterangannya,
+     * varian lain dengan nama pokok yang sama disingkirkan: "Staff Tax PPh"
+     * hanya membawa varian PPh, sedangkan "Staff Tax" membawa PPh dan PPN.
+     *
+     * Nama yang seluruh katanya terkandung di nama lain yang juga cocok
+     * dibuang: "Secretary" ikut cocok pada "… Human Capital & Corporate
+     * Secretary", "Direktur" pada "Direktur Utama" — itu bukan jabatan yang
+     * ditanya, hanya ekor dari nama yang lebih panjang.
+     *
+     * @param  list<array{name:string, norm:string, ...}>  $spans
      * @return list<string>
      */
     protected function matchNames(string $question, array $spans): array
@@ -205,6 +294,8 @@ class JobdescLocator
         }
 
         $candidates = [];
+        $required = [];
+        $groups = [];
 
         foreach ($spans as $span) {
             $norm = $span['norm'];
@@ -212,26 +303,42 @@ class JobdescLocator
                 continue;
             }
 
-            $tokens = $this->tokens($norm);
-            if ($tokens === []) {
+            $score = $this->nameScore($span['name'], $asked);
+            if ($score === null) {
                 continue;
             }
 
-            if (count($tokens) === 1 && mb_strlen($tokens[0]) < self::MIN_SINGLE_TOKEN) {
-                continue;
-            }
-
-            foreach ($tokens as $token) {
-                if (! in_array($token, $asked, true)) {
-                    continue 2;
-                }
-            }
-
-            $candidates[$norm] = count($tokens);
+            [$core] = $this->nameTokens($span['name']);
+            $candidates[$norm] = $score;
+            $required[$norm] = $core;
+            $groups[implode(' ', $core)][$norm] = $score;
         }
 
         if ($candidates === []) {
             return [];
+        }
+
+        // Varian dengan nama pokok sama: yang keterangannya diketik menang.
+        foreach ($groups as $variants) {
+            $best = max($variants);
+            foreach ($variants as $norm => $score) {
+                if ($score < $best) {
+                    unset($candidates[$norm]);
+                }
+            }
+        }
+
+        // Nama yang hanya ekor dari nama lain yang lebih panjang.
+        foreach (array_keys($candidates) as $norm) {
+            foreach (array_keys($candidates) as $other) {
+                if ($other !== $norm
+                    && count($required[$other]) > count($required[$norm])
+                    && array_diff($required[$norm], $required[$other]) === []) {
+                    unset($candidates[$norm]);
+
+                    break;
+                }
+            }
         }
 
         arsort($candidates);
@@ -239,6 +346,63 @@ class JobdescLocator
         $max = max(1, (int) config('chatbot.jobdesc.max_positions'));
 
         return array_slice(array_keys($candidates), 0, $max);
+    }
+
+    /**
+     * Seberapa cocok sebuah nama jabatan dengan kata-kata pertanyaan, atau
+     * null bila tidak disebut.
+     *
+     * Skor = jumlah kata pokok + jumlah keterangan yang ikut diketik, supaya
+     * nama yang lebih panjang dan varian yang lebih spesifik menang.
+     *
+     * @param  list<string>  $asked
+     */
+    protected function nameScore(string $name, array $asked): ?int
+    {
+        [$required, $optional] = $this->nameTokens($name);
+
+        if ($required === []) {
+            return null;
+        }
+
+        if (count($required) === 1 && mb_strlen($required[0]) < self::MIN_SINGLE_TOKEN) {
+            return null;
+        }
+
+        if (array_diff($required, $asked) !== []) {
+            return null;
+        }
+
+        return count($required) + count(array_intersect($optional, $asked));
+    }
+
+    /**
+     * Kata-kata sebuah nama jabatan: yang WAJIB ada di pertanyaan, dan yang
+     * boleh tidak ada.
+     *
+     * Bagian dalam kurung adalah keterangan — singkatan unit ("(HCS)"),
+     * gedung ("(GM)"/"(MM)"), atau pembeda ("(PPh)") — yang hampir tidak
+     * pernah diketik pegawai. "Group Head Human Capital & Corporate Secretary
+     * (HCS)" harus tetap ketemu tanpa "HCS".
+     *
+     * @return array{0: list<string>, 1: list<string>}  [wajib, opsional]
+     */
+    protected function nameTokens(string $name): array
+    {
+        $optional = [];
+
+        $core = preg_replace_callback('/\(([^)]*)\)/u', function (array $m) use (&$optional) {
+            $optional = array_merge($optional, $this->tokens($this->normalize($m[1])));
+
+            return ' ';
+        }, $name) ?? $name;
+
+        $required = $this->tokens($this->normalize($core));
+
+        // Kata yang sudah ada di nama pokok tidak dihitung dua kali:
+        // "Staff Engineering (Staff Project)" tidak boleh unggul atas
+        // "Staff Engineering (GM)" hanya karena "staff" terulang.
+        return [$required, array_values(array_diff(array_unique($optional), $required))];
     }
 
     /** Huruf kecil, tanpa tanda baca — supaya "Non-Finansial" ≈ "non finansial". */

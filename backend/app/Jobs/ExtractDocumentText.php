@@ -4,6 +4,7 @@ namespace App\Jobs;
 
 use App\Models\ChatbotKnowledge;
 use App\Services\DocumentTextExtractor;
+use App\Services\KnowledgeSplitter;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Support\Facades\Log;
@@ -20,6 +21,10 @@ use Throwable;
  *
  * Kegagalan tidak pernah membatalkan unggahan: entri tetap ada dengan status
  * "failed" beserta alasannya, sehingga admin tahu harus berbuat apa.
+ *
+ * Kumpulan job description (blok-blok "Nama jabatan:" yang dipisah "=====")
+ * tidak disimpan sebagai satu entri raksasa, melainkan satu entri per
+ * jabatan — lihat KnowledgeSplitter. Dokumen lain tetap satu entri.
  */
 class ExtractDocumentText implements ShouldQueue
 {
@@ -49,7 +54,7 @@ class ExtractDocumentText implements ShouldQueue
         $this->timeout = max(60, (int) config('chatbot.extraction.timeout'));
     }
 
-    public function handle(DocumentTextExtractor $extractor): void
+    public function handle(DocumentTextExtractor $extractor, KnowledgeSplitter $splitter): void
     {
         $entry = ChatbotKnowledge::find($this->knowledgeId);
 
@@ -94,12 +99,13 @@ class ExtractDocumentText implements ShouldQueue
                 return;
             }
 
-            $entry->markDone(...$this->limit($text, $extractor));
+            $entries = $splitter->store($entry, ...$this->limit($text, $extractor));
 
             Log::info('Ekstraksi: dokumen siap dipakai bot.', [
                 'knowledge_id' => $entry->id,
                 'file' => $this->originalName,
                 'karakter' => $entry->char_count,
+                'entri' => $entries,
                 'ocr' => $extractor->usedOcr(),
             ]);
 

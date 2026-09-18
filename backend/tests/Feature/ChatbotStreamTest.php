@@ -113,15 +113,16 @@ class ChatbotStreamTest extends TestCase
     }
 
     /** Jalur aliran punya badan permintaannya sendiri — dijaga terpisah. */
-    public function test_aliran_tidak_menyertakan_temperature_dan_top_p_sekaligus(): void
+    public function test_aliran_tidak_menyertakan_parameter_sampling(): void
     {
         $this->fakeStream();
 
         $this->ask(User::factory()->create(), self::PERTANYAAN)->streamedContent();
 
         Http::assertSent(fn ($r) => $r['stream'] === true
-            && $r['temperature'] === 0
-            && ! array_key_exists('top_p', $r->data()));
+            && ! array_key_exists('temperature', $r->data())
+            && ! array_key_exists('top_p', $r->data())
+            && ! array_key_exists('top_k', $r->data()));
     }
 
     public function test_id_pesan_dikirim_di_awal_agar_penilaian_langsung_aktif(): void

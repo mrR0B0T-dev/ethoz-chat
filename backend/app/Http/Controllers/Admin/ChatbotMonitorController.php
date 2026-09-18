@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Models\ChatbotConversation;
+use App\Models\ChatbotKnowledge;
 use App\Models\ChatbotMessage;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
@@ -90,7 +91,66 @@ class ChatbotMonitorController extends Controller
             'daily' => $this->daily($since, $sinceUtc, $days),
             'gaps' => $this->gaps($sinceUtc),
             'top_sources' => $this->topSources($sinceUtc),
+            'knowledge' => $this->knowledge($sinceUtc),
         ]);
+    }
+
+    /**
+     * Isi basis pengetahuan per kategori.
+     *
+     * Ini STOK, bukan arus: jumlahnya seluruh entri yang ada sekarang, apa pun
+     * rentang yang dipilih — basis pengetahuan tidak "terjadi" dalam 30 hari.
+     * Rentang hanya dipakai untuk `added`: berapa entri kategori itu yang
+     * masuk sejak awal rentang, supaya pertumbuhannya terlihat.
+     *
+     * Satu berkas job description menjadi ratusan entri (satu per jabatan),
+     * jadi entri dan berkas dilaporkan terpisah: "429 entri · 3 berkas".
+     *
+     * @return array{total: int, files: int, by_category: list<array{key:string,label:string,entries:int,files:int,added:int}>}
+     */
+    protected function knowledge(Carbon $sinceUtc): array
+    {
+        $rows = ChatbotKnowledge::query()
+            ->selectRaw('category')
+            ->selectRaw('COUNT(*) as entries')
+            ->selectRaw("COUNT(DISTINCT CASE WHEN source = 'document' THEN file_name END) as files")
+            ->selectRaw('SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END) as added', [$sinceUtc])
+            ->groupBy('category')
+            ->get()
+            ->keyBy('category');
+
+        $byCategory = [];
+
+        // Urut menurut daftar kategori (bukan menurut jumlah) supaya posisinya
+        // tetap dari hari ke hari; kategori yang kosong tetap ditampilkan nol.
+        foreach (ChatbotKnowledge::categories() as $key => $label) {
+            $row = $rows->pull($key);
+
+            $byCategory[] = [
+                'key' => $key,
+                'label' => $label,
+                'entries' => (int) ($row->entries ?? 0),
+                'files' => (int) ($row->files ?? 0),
+                'added' => (int) ($row->added ?? 0),
+            ];
+        }
+
+        // Kategori yang sudah dihapus dari config tetapi masih ada di data.
+        foreach ($rows as $key => $row) {
+            $byCategory[] = [
+                'key' => (string) $key,
+                'label' => ucfirst(str_replace('_', ' ', (string) $key)),
+                'entries' => (int) $row->entries,
+                'files' => (int) $row->files,
+                'added' => (int) $row->added,
+            ];
+        }
+
+        return [
+            'total' => array_sum(array_column($byCategory, 'entries')),
+            'files' => array_sum(array_column($byCategory, 'files')),
+            'by_category' => $byCategory,
+        ];
     }
 
     /** Zona waktu yang dilihat pemakai. Penyimpanan tetap UTC. */

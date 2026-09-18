@@ -2,7 +2,10 @@
 
 namespace App\Services;
 
+use App\Models\ChatbotKnowledge;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 
 /**
  * Memilih bagian pengetahuan yang relevan dengan pertanyaan.
@@ -15,6 +18,10 @@ use Illuminate\Support\Collection;
  * menambah biaya sama sekali dan tetap berjalan saat jaringan ke penyedia AI
  * bermasalah. Dokumen panjang dipecah menjadi paragraf agar yang terkirim hanya
  * bagian yang benar-benar menjawab.
+ *
+ * Dua tahap: candidates() meminta SEDIKIT entri yang cocok lewat indeks
+ * FULLTEXT MySQL — basis pengetahuan ±3,25 juta karakter tidak pernah dimuat
+ * utuh ke PHP — lalu retrieve() menilai potongan-potongannya seperti semula.
  */
 class KnowledgeRetriever
 {
@@ -26,9 +33,93 @@ class KnowledgeRetriever
         'ini', 'atau', 'sebagai', 'dalam', 'tidak', 'bisa', 'akan', 'oleh', 'juga',
         'sudah', 'saya', 'kamu', 'anda', 'apa', 'apakah', 'bagaimana', 'berapa',
         'kapan', 'siapa', 'mengapa', 'kenapa', 'ada', 'jika', 'bila', 'agar', 'saat',
-        'saja', 'lagi', 'punya', 'boleh', 'harus', 'dapat', 'the', 'and', 'for',
+        'saja', 'lagi', 'punya', 'boleh', 'harus', 'dapat', 'tolong', 'mohon',
+        'dimana', 'mana', 'the', 'and', 'for',
         'are', 'was', 'how', 'what', 'when', 'who', 'why', 'can', 'does', 'nya',
     ];
+
+    /** Batas kata pada kueri FULLTEXT — cukup untuk pertanyaan sepanjang apa pun. */
+    private const MAX_QUERY_TERMS = 12;
+
+    /**
+     * Entri yang layak dinilai untuk pertanyaan ini.
+     *
+     * Di MySQL: MATCH … AGAINST pada indeks ftx_knowledge, diurutkan menurut
+     * relevansinya, dibatasi `chatbot.retrieval.candidate_rows`. Penyaringan
+     * ready() ikut di dalam SQL supaya batasnya tetap tepat.
+     *
+     * Jalur pemindaian penuh (seluruh entri ready) tetap ada untuk:
+     *   - penggerak lain (pengujian memakai SQLite, tanpa FULLTEXT);
+     *   - pertanyaan tanpa kata bermakna;
+     *   - hasil kosong — InnoDB mencocokkan AWALAN ("cuti*"), sedangkan
+     *     penilai potongan juga mengenali kata di tengah ("keterlambatan" ~
+     *     "lambat"). Pada kasus langka itu perilakunya tidak boleh lebih
+     *     buruk daripada sebelum ada indeks.
+     *
+     * @return Collection<int, ChatbotKnowledge>
+     */
+    public function candidates(string $question): Collection
+    {
+        $booleanQuery = $this->booleanQuery($question);
+
+        if ($booleanQuery === null || ! $this->fulltextAvailable()) {
+            return ChatbotKnowledge::ready()->get();
+        }
+
+        $limit = max(1, (int) config('chatbot.retrieval.candidate_rows'));
+
+        $rows = $this->matching(ChatbotKnowledge::ready(), $booleanQuery)
+            ->limit($limit)
+            ->get();
+
+        return $rows->isEmpty() ? ChatbotKnowledge::ready()->get() : $rows;
+    }
+
+    /**
+     * Kueri BOOLEAN MODE dari sebuah pertanyaan, atau null bila tidak ada
+     * kata yang bisa dicari.
+     *
+     * Kata dipotong pada huruf/angka, dibuang bila kata umum atau lebih
+     * pendek dari 3 huruf, lalu diberi "*" agar cocok dengan imbuhan di
+     * belakangnya ("cuti*" ~ "cutinya"). Tanpa operator "+": entri cukup
+     * memuat SEBAGIAN kata; relevansinya yang mengurutkan.
+     *
+     * InnoDB mengabaikan kata yang lebih pendek dari innodb_ft_min_token_size
+     * (bawaan 3) — batas 3 huruf di tokenize() sengaja disamakan.
+     */
+    public function booleanQuery(string $question): ?string
+    {
+        $terms = array_slice(array_values(array_unique($this->tokenize($question))), 0, self::MAX_QUERY_TERMS);
+
+        if ($terms === []) {
+            return null;
+        }
+
+        return implode(' ', array_map(fn ($term) => $term.'*', $terms));
+    }
+
+    /**
+     * Saring + urutkan menurut MATCH … AGAINST. Kolom pada MATCH harus persis
+     * sama dengan kolom indeks ftx_knowledge (title, content).
+     *
+     * @param  Builder<ChatbotKnowledge>  $query
+     * @return Builder<ChatbotKnowledge>
+     */
+    protected function matching(Builder $query, string $booleanQuery): Builder
+    {
+        $match = 'MATCH(title, content) AGAINST (? IN BOOLEAN MODE)';
+
+        return $query
+            ->whereRaw($match, [$booleanQuery])
+            ->orderByRaw($match.' DESC', [$booleanQuery])
+            ->orderBy('id');
+    }
+
+    /** FULLTEXT hanya ada di MySQL/MariaDB; pengujian berjalan di SQLite. */
+    protected function fulltextAvailable(): bool
+    {
+        return in_array(DB::connection()->getDriverName(), ['mysql', 'mariadb'], true);
+    }
 
     /**
      * @return array{passages: list<array{id:string,title:string,page:?int,version:string,text:string}>, sources: list<string>, matched: bool}

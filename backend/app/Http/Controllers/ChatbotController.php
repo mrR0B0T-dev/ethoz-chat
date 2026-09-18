@@ -25,7 +25,7 @@ class ChatbotController extends Controller
             return response()->json(['reply' => 'Silakan tulis pertanyaan Anda terlebih dahulu.']);
         }
 
-        $question = (string) end($messages)['content'];
+        $question = $this->lastUserQuestion($messages);
         $conversation = $this->conversationFor($request, $question);
 
         $this->record($conversation, 'user', $question);
@@ -57,14 +57,12 @@ class ChatbotController extends Controller
             ])->timeout(60)->post('https://api.anthropic.com/v1/messages', [
                 'model' => config('services.anthropic.model'),
                 'max_tokens' => (int) config('chatbot.grounded.max_tokens'),
-                // Mode ekstraktif: tidak ada ruang untuk variasi kata. Kutipan
-                // harus persis, jadi suhu 0.
-                //
-                // HANYA suhu — jangan tambahkan top_p. Sejak Claude 4 API
-                // menolak permintaan yang menyertakan temperature DAN top_p
-                // sekaligus (400 invalid_request_error), dan seluruh jawaban
-                // jatuh ke balasan cadangan.
-                'temperature' => 0,
+                // JANGAN kirim temperature / top_p / top_k. Claude Sonnet 5
+                // (dan Opus 4.7 ke atas) menolak parameter sampling apa pun
+                // dengan 400 "`temperature` is deprecated for this model" —
+                // dulu `temperature => 0` dikirim di sini dan SETIAP
+                // pertanyaan jatuh ke balasan cadangan "asisten sedang sibuk".
+                // Kutipan yang persis dijaga lewat instruksi di system prompt.
                 'system' => $context['prompt'],
                 'messages' => $messages,
             ]);
@@ -141,7 +139,7 @@ class ChatbotController extends Controller
             return response()->json(['reply' => self::FALLBACK_REPLY], 503);
         }
 
-        $question = (string) end($messages)['content'];
+        $question = $this->lastUserQuestion($messages);
         $conversation = $this->conversationFor($request, $question);
         $this->record($conversation, 'user', $question);
 
@@ -224,9 +222,7 @@ class ChatbotController extends Controller
                 ->post('https://api.anthropic.com/v1/messages', [
                     'model' => $model,
                     'max_tokens' => (int) config('chatbot.grounded.max_tokens'),
-                    // Lihat catatan di send(): temperature dan top_p tidak
-                    // boleh dikirim bersamaan.
-                    'temperature' => 0,
+                    // Lihat catatan di send(): tanpa temperature / top_p / top_k.
                     'system' => $context['prompt'],
                     'messages' => $messages,
                     'stream' => true,
@@ -457,6 +453,26 @@ class ChatbotController extends Controller
                 $fail("Isi pesan tidak boleh lebih dari {$limit} karakter.");
             }
         };
+    }
+
+    /**
+     * Pertanyaan giliran ini: pesan TERAKHIR yang ditulis pengguna.
+     *
+     * Riwayat yang dikirim klien lazimnya berakhir pada pesan pengguna, tetapi
+     * jangan diandalkan — bila giliran terakhir milik asisten, pencarian
+     * dokumen akan dijalankan atas jawaban kami sendiri, bukan atas pertanyaan.
+     *
+     * @param  list<array{role:string, content:string}>  $messages
+     */
+    protected function lastUserQuestion(array $messages): string
+    {
+        foreach (array_reverse($messages) as $message) {
+            if ($message['role'] === 'user') {
+                return (string) $message['content'];
+            }
+        }
+
+        return (string) (end($messages)['content'] ?? '');
     }
 
     /**

@@ -7,6 +7,7 @@ use App\Models\ChatbotKnowledge;
 use App\Models\User;
 use App\Services\ChatbotService;
 use App\Services\DocumentTextExtractor;
+use App\Services\KnowledgeSplitter;
 use App\Services\OcrService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
@@ -379,7 +380,7 @@ class DocumentExtractionTest extends TestCase
             $this->assertTrue(Storage::disk('local')->exists($job->storedPath));
 
             // Berkas dititipkan, lalu dihapus pekerjaan antrean setelah selesai.
-            $job->handle(app(DocumentTextExtractor::class));
+            $job->handle(app(DocumentTextExtractor::class), app(KnowledgeSplitter::class));
             $this->assertFalse(Storage::disk('local')->exists($job->storedPath));
 
             return true;

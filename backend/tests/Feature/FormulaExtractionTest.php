@@ -7,6 +7,7 @@ use App\Models\ChatbotKnowledge;
 use App\Services\ChatbotService;
 use App\Services\DocumentTextExtractor;
 use App\Services\FormulaReader;
+use App\Services\KnowledgeSplitter;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Storage;
 use PhpOffice\PhpWord\Element\Section;
@@ -333,7 +334,7 @@ class FormulaExtractionTest extends TestCase
 
         (new ExtractDocumentText(
             $entry->id, 'local', 'chatbot-documents/aturan.docx', 'docx', 'aturan.docx',
-        ))->handle($this->extractor());
+        ))->handle($this->extractor(), app(KnowledgeSplitter::class));
 
         $entry->refresh();
 

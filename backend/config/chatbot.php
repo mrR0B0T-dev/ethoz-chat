@@ -339,6 +339,15 @@ return [
     'retrieval' => [
         'enabled' => (bool) env('CHATBOT_RETRIEVAL', true),
 
+        /*
+         | Berapa entri yang diambil dari indeks FULLTEXT untuk dinilai lebih
+         | lanjut. Sejak berkas jobdesc dipecah per jabatan (±430 entri,
+         | ±3,25 juta karakter), memuat semuanya pada tiap pertanyaan memakan
+         | ±1,8 detik — kandidat 20 entri terbaik cukup dan hanya puluhan
+         | milidetik.
+         */
+        'candidate_rows' => (int) env('CHATBOT_CANDIDATE_ROWS', 20),
+
         // Ukuran potongan dokumen saat dipecah untuk dicari.
         'passage_chars' => (int) env('CHATBOT_PASSAGE_CHARS', 1200),
 
@@ -404,6 +413,49 @@ return [
     'pricing' => [
         'input_per_mtok' => (float) env('CHATBOT_PRICE_INPUT', 1.00),
         'output_per_mtok' => (float) env('CHATBOT_PRICE_OUTPUT', 5.00),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Kategori dokumen
+    |--------------------------------------------------------------------------
+    |
+    | Pilihan kategori entri basis pengetahuan — dipilih admin di konsol dan
+    | dihitung di halaman pemantauan. Urutannya urutan tampil.
+    |
+    | `patterns` dipakai untuk menebak kategori saat admin tidak memilih:
+    | dicocokkan (tanpa peduli huruf besar-kecil) pada judul maupun nama
+    | berkas, dan kategori pertama yang cocok menang. Karena itu yang spesifik
+    | ditaruh di atas yang umum — "MEMO - Panduan Pakaian Kerja" adalah memo,
+    | walaupun memuat kata "panduan".
+    |
+    */
+
+    'categories' => [
+        'jobdesc' => [
+            'label' => 'Job Description',
+            'patterns' => ['/job\s*desc|uraian jabatan/iu'],
+        ],
+        'memo' => [
+            'label' => 'Memo',
+            'patterns' => ['/\bmemo\b/iu'],
+        ],
+        'surat_edaran' => [
+            'label' => 'Surat Edaran',
+            'patterns' => ['/surat edaran|^SE\b/iu'],
+        ],
+        'pedoman' => [
+            'label' => 'Pedoman Pelaksanaan',
+            'patterns' => ['/pedoman|^PP\b|panduan|kebijakan|peraturan|prosedur|\bSOP\b/iu'],
+        ],
+        'struktur' => [
+            'label' => 'Struktur Organisasi',
+            'patterns' => ['/struktur|organisasi/iu'],
+        ],
+        'lainnya' => [
+            'label' => 'Lainnya',
+            'patterns' => [],
+        ],
     ],
 
 ];

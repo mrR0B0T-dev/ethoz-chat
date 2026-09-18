@@ -1635,3 +1635,114 @@ body.page-login {
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     font-size: 12px;
 }
+
+/* ── 11. Kategori dokumen ───────────────────────────────────────────
+   Dipilih admin di konsol — per entri, dan untuk unggahan berikutnya —
+   lalu dihitung di halaman pemantauan. Kategori sengaja TIDAK diberi warna
+   masing-masing: yang membedakan labelnya, supaya palet tidak bertambah. */
+
+/* Pemilih kategori untuk berkas yang diunggah berikutnya, di bawah dropzone. */
+.page-console .upload-cat {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-top: 12px;
+}
+
+.page-console .upload-cat .lbl {
+    margin: 0;
+    color: var(--muted);
+}
+
+.page-console .upload-cat .in {
+    width: auto;
+    padding: 8px 32px 8px 12px;
+    font-size: 12.5px;
+}
+
+/* Pemilih kategori di kepala kartu entri — ringkas agar judul tetap lapang. */
+.page-console .kb-cat {
+    flex: 0 0 auto;
+    width: auto;
+    padding: 6px 28px 6px 10px;
+    font-size: 12px;
+    background-position: right 9px center;
+}
+
+.page-console .kb-cat:disabled {
+    color: var(--muted);
+    background-color: var(--soft);
+    cursor: not-allowed;
+}
+
+/* Keping saringan kategori di atas daftar — bentuknya sama dengan keping
+   rentang di halaman pemantauan, termasuk keadaan aktif berwarna emas. */
+.page-console .kb-filters {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-top: 14px;
+}
+
+.page-console .chip {
+    border: 1px solid var(--line);
+    background: #fff;
+    color: var(--muted);
+    font: 500 12.5px 'Inter', sans-serif;
+    padding: 7px 14px;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: all .16s var(--ease);
+}
+
+.page-console .chip:hover {
+    border-color: var(--accent);
+    color: var(--azure);
+}
+
+.page-console .chip.on {
+    background: var(--grad-gold);
+    border-color: var(--gold-dk);
+    color: var(--gold-ink);
+    font-weight: 600;
+}
+
+.page-console .chip .n {
+    margin-left: 6px;
+    font-weight: 600;
+    opacity: .75;
+}
+
+/* Kartu "Dokumen per Kategori" di pemantauan: baris peringkat yang sama
+   dengan "Dokumen Paling Dirujuk", ditambah keterangan berkas & pertumbuhan. */
+.page-monitor .cat-summary {
+    margin-top: 12px;
+    font-size: 13px;
+    color: var(--ink);
+}
+
+.page-monitor .cat-summary strong {
+    font-family: 'Fredoka', sans-serif;
+    font-weight: 600;
+    font-size: 16px;
+    color: var(--navy);
+}
+
+.page-monitor .rank--cat .name {
+    flex: 0 0 30%;
+}
+
+.page-monitor .rank .sub {
+    flex: 0 0 auto;
+    min-width: 96px;
+    color: var(--muted);
+    font-size: 11.5px;
+    white-space: nowrap;
+}
+
+.page-monitor .rank .sub b {
+    color: var(--good);
+    font-weight: 600;
+}

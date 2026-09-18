@@ -9,6 +9,7 @@ use App\Services\DocumentTextExtractor;
 use App\Services\QueueRunner;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Validation\Rule;
 
 class ChatbotDocumentController extends Controller
 {
@@ -30,6 +31,8 @@ class ChatbotDocumentController extends Controller
                 'max:'.config('chatbot.upload_max_kb'),
             ],
             'title' => 'nullable|string|max:120',
+            // Kosong = tebak dari judul/nama berkas (ChatbotKnowledge::inferCategory).
+            'category' => ['nullable', 'string', Rule::in(ChatbotKnowledge::categoryKeys())],
         ]);
 
         $file = $r->file('file');
@@ -50,11 +53,15 @@ class ChatbotDocumentController extends Controller
             ], 500);
         }
 
+        $title = $r->title ?: pathinfo($file->getClientOriginalName(), PATHINFO_FILENAME);
+
         $entry = ChatbotKnowledge::create([
-            'title' => $r->title ?: pathinfo($file->getClientOriginalName(), PATHINFO_FILENAME),
+            'title' => $title,
             'content' => '',
             'source' => 'document',
             'file_name' => $file->getClientOriginalName(),
+            'category' => $r->input('category')
+                ?: ChatbotKnowledge::inferCategory($title, $file->getClientOriginalName()),
             'char_count' => 0,
             'is_active' => true,
             'status' => ChatbotKnowledge::STATUS_QUEUED,
@@ -96,7 +103,7 @@ class ChatbotDocumentController extends Controller
         return response()->json([
             'documents' => ChatbotKnowledge::where('source', 'document')
                 ->latest()
-                ->get(['id', 'title', 'file_name', 'status', 'status_message', 'char_count']),
+                ->get(['id', 'title', 'file_name', 'category', 'status', 'status_message', 'char_count']),
             'queue' => $queue->health(),
         ]);
     }

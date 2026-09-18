@@ -85,6 +85,15 @@
         </div>
 
         <section class="card">
+            <h2>Dokumen per Kategori</h2>
+            <p class="desc">Isi basis pengetahuan saat ini, dikelompokkan menurut kategori yang dipilih di
+                Konsol. Satu berkas job description menjadi ratusan entri (satu per jabatan), jadi entri dan
+                berkas dihitung terpisah; <b>+N</b> adalah entri yang masuk dalam rentang di atas.</p>
+            <div class="cat-summary" id="catSummary"></div>
+            <div id="categories"></div>
+        </section>
+
+        <section class="card">
             <h2>Percakapan Terakhir</h2>
             <p class="desc">Klik satu baris untuk membaca transkripnya.</p>
             <div class="filters filters--spaced">
@@ -195,6 +204,12 @@
                         u: rated ? '%' : '',
                         n: rated ? `${num(rated)} jawaban dinilai` : 'belum ada penilaian'
                     },
+                    {
+                        k: 'Basis pengetahuan',
+                        v: num(m.knowledge.total),
+                        u: 'entri',
+                        n: `${num(m.knowledge.files)} berkas dokumen`
+                    },
                 ];
                 document.getElementById('tiles').innerHTML = tiles.map(t => `
                     <div class="tile">
@@ -280,6 +295,30 @@
                     </div>`).join('') + '</div>';
             }
 
+            // ── Dokumen per kategori: stok saat ini, bukan arus per rentang ─
+            function renderCategories(k) {
+                const el = document.getElementById('categories');
+                const rows = k.by_category.filter(c => c.entries > 0);
+
+                document.getElementById('catSummary').innerHTML = rows.length ?
+                    `<strong>${num(k.total)}</strong> entri dari <strong>${num(k.files)}</strong> berkas dokumen` +
+                    `<span class="muted"> · ${rows.length} kategori terisi</span>` : '';
+
+                if (!rows.length) {
+                    el.innerHTML = '<div class="empty">Belum ada dokumen di basis pengetahuan.</div>';
+                    return;
+                }
+
+                const max = Math.max(...rows.map(c => c.entries));
+                el.innerHTML = '<div class="rank rank--cat">' + rows.map(c => `
+                    <div class="row">
+                      <span class="name" title="${esc(c.label)}">${esc(c.label)}</span>
+                      <span class="track"><span class="fill" style="--fill-width:${(c.entries / max) * 100}%"></span></span>
+                      <span class="n">${num(c.entries)}</span>
+                      <span class="sub">${c.files ? num(c.files) + ' berkas' : 'manual'}${c.added ? ` · <b>+${num(c.added)}</b>` : ''}</span>
+                    </div>`).join('') + '</div>';
+            }
+
             function renderGaps(list) {
                 const el = document.getElementById('gaps');
                 el.innerHTML = list.length ?
@@ -358,6 +397,7 @@
                 renderDaily(m.daily);
                 renderOutcomes(m.outcomes);
                 renderSources(m.top_sources);
+                renderCategories(m.knowledge);
                 renderGaps(m.gaps);
                 document.getElementById('rangeNote').textContent = `sejak ${m.since}`;
             }
