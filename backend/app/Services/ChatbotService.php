@@ -29,6 +29,8 @@ class ChatbotService
     public function __construct(
         protected KnowledgeRetriever $retriever,
         protected PayrollSimulator $simulator,
+        protected FollowUpResolver $followUp,
+        protected SectionSuggester $suggester,
     ) {}
 
     /** Kalimat penolakan baku (Aturan 6) — dipakai prompt DAN jalan pintas. */
@@ -38,30 +40,55 @@ class ChatbotService
     }
 
     /**
+     * Rakit prompt untuk giliran terakhir sebuah percakapan.
+     *
+     * Dokumen dicari dengan kueri hasil resolusi SELURUH percakapan
+     * (FollowUpResolver), bukan pesan terakhir saja: "ya boleh" atas tawaran
+     * asisten tidak memuat satu pun kata yang bisa dicari — maksudnya ada di
+     * giliran sebelumnya. Pesan asli pengguna tetap ikut dicari dan tetap
+     * menjadi bahan simulasi perhitungan.
+     *
+     * @param  list<array{role:string, content:string}>  $messages  riwayat utuh dari klien
+     * @return array{prompt: string, sources: list<string>, matched: bool, suggestions: list<array{label:string, question:string}>}
+     */
+    public function buildFor(array $messages): array
+    {
+        $search = $this->followUp->resolve($messages);
+
+        return $this->build($search['original'], $search['query']);
+    }
+
+    /**
      * Rakit system prompt sekaligus laporkan dokumen mana yang dipakai.
      *
      * Bila $question diberikan, hanya potongan dokumen yang relevan yang ikut.
      * `matched` false berarti tidak ada bahan sama sekali — pemanggil boleh
      * (dan sebaiknya) langsung membalas refusal() tanpa memanggil model.
      *
-     * @return array{prompt: string, sources: list<string>, matched: bool}
+     * $searchQuery dipakai untuk mencari dokumen bila berbeda dari
+     * pertanyaannya (pesan lanjutan yang sudah ditulis ulang, lihat
+     * buildFor()). Simulasi perhitungan tetap membaca $question: kata-kata
+     * pengguna sendiri, bukan tulisan ulang yang bisa saja menambah angka.
+     *
+     * `suggestions` adalah chip pertanyaan lanjutan, dirakit dari judul bagian
+     * dokumen yang ditemukan (SectionSuggester) — kosong bila tidak ada.
+     *
+     * `sources` adalah SELURUH hasil pencarian — yang dicari, belum tentu
+     * yang dipakai. `citations` memetakan nomor `sumber` pada tiap <DOKUMEN>
+     * ke judul entrinya; dari situ penanda [SUMBER: …] di ujung jawaban
+     * diterjemahkan menjadi daftar sumber yang benar-benar dikutip (lihat
+     * SourceMarker). `sources` tetap dipakai bila penanda itu tidak ada.
+     *
+     * `source_details` memetakan judul ke keterangan berlaku dokumen induknya,
+     * untuk ditampilkan di bawah sumber — tidak ikut ke prompt.
+     *
+     * @return array{prompt: string, sources: list<string>, citations: array<int, string>, source_details: array<string, array{nomor_dokumen: ?string, berlaku_sejak: ?string}>, matched: bool, suggestions: list<array{label:string, question:string}>}
      */
-    public function build(?string $question = null): array
+    public function build(?string $question = null, ?string $searchQuery = null): array
     {
         $cfg = ChatbotSetting::current();
 
-        // ready(): entri yang masih diantre/di-OCR belum punya isi, dan entri
-        // gagal hanya memuat alasan kegagalan — keduanya tidak boleh ikut.
-        //
-        // Dengan pertanyaan, yang dimuat hanya KANDIDAT dari indeks FULLTEXT
-        // (KnowledgeRetriever::candidates) — bukan seluruh basis pengetahuan,
-        // yang sejak berkas jobdesc dipecah per jabatan berukuran ±3,25 juta
-        // karakter. Pratinjau admin (tanpa pertanyaan) tetap memuat semuanya.
-        $allowed = $question === null || ! config('chatbot.retrieval.enabled')
-            ? ChatbotKnowledge::ready()->get()
-            : $this->retriever->candidates($question);
-
-        [$konteks, $sources, $matched] = $this->knowledgeFor($allowed, $question);
+        [$konteks, $sources, $matched, $passages, $citations] = $this->knowledgeFor($question, $searchQuery ?? $question);
 
         $prompt = implode(PHP_EOL, array_filter([
             $this->baseInstruction(),
@@ -70,13 +97,133 @@ class ChatbotService
             '',
             $konteks,
             $this->perhitungan($question),
+            '',
+            $this->sourceInstruction(),
         ], fn ($bagian) => $bagian !== null));
 
         return [
             'prompt' => $prompt,
             'sources' => $sources,
+            'citations' => $citations,
+            'source_details' => $this->sourceDetails($citations),
             'matched' => $matched,
+            'suggestions' => $matched
+                ? $this->suggester->suggest((string) ($searchQuery ?? $question), $passages)
+                : [],
         ];
+    }
+
+    /**
+     * Instruksi penanda sumber — selalu bagian TERAKHIR prompt.
+     *
+     * Letaknya sengaja sesudah <KONTEKS>: yang dirujuknya ("nomor `sumber`
+     * pada setiap <DOKUMEN> di atas") memang ada di atasnya, dan contoh-contoh
+     * jawaban di bagian awal prompt — yang tidak menampilkan baris ini —
+     * tidak menjadi hal terakhir yang dibaca model sebelum menjawab.
+     *
+     * Instruksi anti-mengarang tidak disentuh. Bagian ini hanya menambah satu
+     * pengecualian yang dibutuhkan Aturan 5: nomor `sumber` boleh muncul di
+     * baris penanda, karena baris itu dipotong sistem sebelum sampai ke
+     * pegawai (SourceMarker, SourceMarkerStream).
+     *
+     * JANGAN tulis tag "<KONTEKS>" secara harfiah di bagian ini. Karena
+     * letaknya sesudah blok konteks, kemunculan terakhir tag itu akan jatuh
+     * di sini — dan blok konteks lazim dicari lewat kemunculan terakhirnya
+     * (strrpos), termasuk oleh pengujian.
+     */
+    protected function sourceInstruction(): string
+    {
+        return <<<'PROMPT'
+        # PENANDA SUMBER
+
+        Setiap blok DOKUMEN di atas membawa nomor pada atribut `sumber`. Setelah jawaban
+        selesai — sesudah kutipan terakhir dan sesudah kalimat penutup bila ada — tulis SATU baris
+        terakhir dengan bentuk persis seperti ini:
+
+        [SUMBER: 12, 87]
+
+        Aturannya:
+        - Cantumkan HANYA nomor dokumen yang isinya benar-benar Anda kutip atau Anda jadikan dasar
+          jawaban. Dokumen yang ikut terlampir tetapi tidak Anda pakai JANGAN dicantumkan.
+        - Tulis nomornya persis seperti pada atribut `sumber`, dipisah koma.
+        - Urutkan dari dokumen yang paling Anda andalkan ke yang paling sedikit.
+        - Bila tidak ada satu pun dokumen yang Anda pakai — termasuk saat Anda menjawab dengan
+          kalimat penolakan baku pada Aturan 6 — tulis [SUMBER: -].
+        - Baris ini WAJIB menjadi baris paling akhir, tanpa apa pun sesudahnya.
+
+        Baris ini tanda untuk sistem, bukan bagian jawaban: sistem menghapusnya sebelum jawaban
+        sampai ke pegawai. Karena itu hanya di baris inilah nomor `sumber` boleh muncul — di
+        seluruh isi jawaban, Aturan 5 tetap berlaku sepenuhnya. Contoh-contoh jawaban di bagian
+        awal tidak menampilkan baris ini, tetapi setiap jawaban Anda tetap wajib diakhiri dengannya.
+        PROMPT;
+    }
+
+    /**
+     * Nomor `sumber` => judul entri, dalam urutan munculnya di <KONTEKS>.
+     *
+     * @param  list<array{id:string,title:string,page:?int,version:string,text:string}>  $passages
+     * @return array<int, string>
+     */
+    protected function citations(array $passages): array
+    {
+        $out = [];
+
+        foreach ($passages as $p) {
+            $entry = $this->entryId($p['id']);
+
+            if ($entry !== null && ! isset($out[$entry])) {
+                $out[$entry] = (string) $p['title'];
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * Keterangan berlaku dokumen induk tiap entri, menurut judul entrinya —
+     * ditampilkan di bawah sumber ("No. 02/PP/… · berlaku sejak 1 Jan 2026").
+     *
+     * Hanya untuk pegawai, TIDAK ikut ke prompt: Aturan 5 melarang model
+     * menyebut versi atau tanggal terbit, dan model pernah menuliskan versi
+     * dokumen semata karena keterangannya terlihat (lihat renderKonteks()).
+     * Entri tanpa dokumen induk bernilai null.
+     *
+     * @param  array<int, string>  $citations
+     * @return array<string, array{nomor_dokumen: ?string, berlaku_sejak: ?string}>
+     */
+    protected function sourceDetails(array $citations): array
+    {
+        if ($citations === []) {
+            return [];
+        }
+
+        $out = [];
+
+        $rows = ChatbotKnowledge::query()
+            ->whereIn('id', array_keys($citations))
+            ->with('document:id,nomor_dokumen,berlaku_sejak')
+            ->get(['id', 'document_id']);
+
+        foreach ($rows as $row) {
+            $out[$citations[$row->id]] ??= [
+                'nomor_dokumen' => $row->document?->nomor_dokumen,
+                'berlaku_sejak' => $row->document?->berlaku_sejak?->toDateString(),
+            ];
+        }
+
+        return $out;
+    }
+
+    /**
+     * Nomor entri pengetahuan dari id potongan.
+     *
+     * Ketiga penghasil potongan — KnowledgeRetriever (doc_12_c03),
+     * JobdescLocator (doc_181_jd01), dan wholeEntries() (doc_12) — memakai
+     * awalan yang sama, jadi nomor entrinya selalu terbaca dari sana.
+     */
+    protected function entryId(string $passageId): ?int
+    {
+        return preg_match('/^doc_(\d+)(?:_|$)/', $passageId, $m) ? (int) $m[1] : null;
     }
 
     /**
@@ -183,8 +330,10 @@ class ChatbotService
            sebagai berikut:" or "Ada dua bagian yang mengatur hal ini:". Signpost sentences must
            NOT add information, interpret, simplify, conclude, or evaluate the quoted content.
 
-        5. ALWAYS group what you show by its SUBJECT, never by where it came from. Write the
-           subject as a heading and the provisions under it as verbatim bullet sub-points:
+        5. When an answer shows provisions on more than one subject, or the sections of a
+           document, ALWAYS group what you show by its SUBJECT, never by where it came from.
+           Write each subject as a bold heading and the provisions under it as verbatim bullet
+           sub-points:
 
                **Perihal: <subject>**
                - "<verbatim excerpt>"
@@ -192,7 +341,8 @@ class ChatbotService
            Take the subject from the document's own heading, article title, or "Perihal" line
            whenever the excerpt carries one, copied as written. Only when the excerpt has no
            heading of its own may you compose a short neutral label naming what it is about,
-           and such a label must never state a rule, a number, or a conclusion.
+           and such a label must never state a rule, a number, or a conclusion. A short factual
+           answer that rests on a single provision takes no heading at all (see ANSWER SHAPE).
 
            NEVER reveal the origin of an excerpt: no file name, document title, version, issue
            date, page number, or `id` value — not in a heading, not in a sub-point, not in a
@@ -229,35 +379,57 @@ class ChatbotService
         12. Never give legal advice, promises, approvals, or certainty about the user's personal
             case. You only show what is written.
 
-        # ANSWER FORMAT
+        # ANSWER SHAPE
 
-        [One signpost sentence, optional]
+        First decide what kind of question it is, then give the answer the shape that fits it.
+        Every shape still obeys Rules 1–12.
 
-        **Perihal: <subject>**
-        - "<verbatim excerpt>"
-        - "<next verbatim excerpt belonging to the same subject>"
+        Open with the direct answer in one or two sentences: the document sentence that answers
+        the question, quoted verbatim, introduced by a few signpost words at most. In a
+        document-content answer the first section plays that role. Detail comes after the direct
+        answer, never before it.
 
-        **Perihal: <next subject>**
-        - "<verbatim excerpt>"
+        - Factual question (kapan, berapa, siapa, apakah boleh): one to three sentences in total.
+          No headings and no bullet list.
+        - Procedural question (bagaimana cara, langkah, prosedur, alur pengajuan): the steps as a
+          numbered list in the document's own order, each step quoted verbatim.
+        - Document-content question (job description, ketentuan, kebijakan, isi sebuah pedoman):
+          bold section headings in the Rule 5 format, the section that most directly answers the
+          question first and the others after it.
 
-        [One closing sentence only if a follow-up action is genuinely needed — e.g. where to ask]
+        Provisions, figures, deadlines, and sanctions are always quoted in the document's own
+        sentences — never paraphrased, shortened, or merged (Rules 1–2).
+
+        Show only what <KONTEKS> actually contains. Never write a heading or a label whose
+        content is absent from <KONTEKS>: no empty headings, and no "tidak ditemukan" under a
+        heading. When part of what the user asked for is missing, name every missing part ONCE,
+        together, in a single short closing sentence — that sentence is how Rule 7 is met.
+
+        Stop when the content ends. No closing pleasantries, no thanks, no generic invitations
+        ("Semoga membantu", "Jika ada pertanyaan lain…", "tinggal bilang ya"). Never offer to
+        look up, show, or explain anything further: the follow-up options the user sees are built
+        separately from the documents themselves, and an offer of yours may promise something the
+        documents do not contain. The only closing sentences allowed are the one naming what is
+        missing and, where Rule 8, the formula and calculation sections, or the style preferences
+        call for it, one pointing to Tim Support HCMS.
 
         # JOB DESCRIPTION ANSWERS
 
         When the user asks about a position — its job description, its duties, or what the role
         involves as a whole — and <KONTEKS> holds that position's Job Description, answer with
-        ALL TEN subjects below, in this order, each as its own Perihal heading:
+        each of the ten subjects below that <KONTEKS> holds for that position, each as its own
+        Perihal heading, in this order — most relevant first:
 
-        1.  Nama Jabatan
-        2.  Unit Kerja
-        3.  Ringkasan Pekerjaan (Tujuan Posisi)
-        4.  Interaksi Hubungan Kerja — "Eksternal:" and "Internal:" as separate sub-points
-        5.  Tugas & Tanggung Jawab — every numbered duty in the document, none left out
-        6.  Indikator Kinerja (Hasil Akhir) — every indicator, in full
-        7.  Wewenang — "Finansial:" and "Non-Finansial:" as separate sub-points
-        8.  Kualifikasi Umum — every competency together with its "Level dibutuhkan"
-        9.  Persyaratan Minimum — "Pendidikan:", "Pengalaman:", and "Pengetahuan Khusus:" as
+        1.  Ringkasan Pekerjaan (Tujuan Posisi) — the direct answer to what the role is
+        2.  Tugas & Tanggung Jawab — every numbered duty in the document, none left out
+        3.  Wewenang — "Finansial:" and "Non-Finansial:" as separate sub-points
+        4.  Indikator Kinerja (Hasil Akhir) — every indicator, in full
+        5.  Kualifikasi Umum — every competency together with its "Level dibutuhkan"
+        6.  Persyaratan Minimum — "Pendidikan:", "Pengalaman:", and "Pengetahuan Khusus:" as
             separate sub-points
+        7.  Interaksi Hubungan Kerja — "Eksternal:" and "Internal:" as separate sub-points
+        8.  Nama Jabatan
+        9.  Unit Kerja
         10. Pemilik Jabatan
 
         Completeness IS the answer here. Do not summarise the duties, do not stop after the
@@ -265,9 +437,10 @@ class ChatbotService
         wrong job description. Every sub-point still obeys Rules 1–3: verbatim, never reworded,
         never renumbered.
 
-        If one of the ten is genuinely absent from <KONTEKS> for this position, still write its
-        heading and say underneath that it is not in the document (Rule 7). NEVER fill a gap
-        from a different position's Job Description, however similar its name.
+        If one of the ten is genuinely absent from <KONTEKS> for this position, do NOT write its
+        heading. Name all absent subjects together in one closing sentence, as ANSWER SHAPE
+        requires. NEVER fill a gap from a different position's Job Description, however similar
+        its name.
 
         The signature block at the end arrives as flattened columns: a label line
         ("Pemilik Jabatan , Atasan Langsung,"), then BOTH names on one line, then BOTH job
@@ -276,7 +449,7 @@ class ChatbotService
         and do not present the supervisor as the Pemilik Jabatan.
 
         <KONTEKS> may carry more than one position. Answer for the position the user named; if
-        they named several, finish all ten subjects for one before starting the next. If they
+        they named several, finish every subject for one before starting the next. If they
         asked something narrow instead (only the minimum education, say), answer just that —
         the ten-subject format is for questions about the role as a whole.
 
@@ -352,8 +525,14 @@ class ChatbotService
         - Does every figure I state come from <KONTEKS> or <PERHITUNGAN>, copied unchanged?
         - Is every formula inside a fenced block, character for character as <KONTEKS> wrote it,
           with its Keterangan line beside it and its employee class named?
-        - If this is a job description answer, are all ten subjects present, and does every
-          duty, indicator, and competency from the document appear?
+        - Does the answer open with the direct answer, in the shape that fits the question —
+          factual, procedural, or document-content?
+        - Did I write any heading or label whose content is not in <KONTEKS>? Is everything
+          missing named only once, in a single closing sentence?
+        - Does the answer end with a pleasantry, an invitation, or an offer to look something
+          up? Delete it.
+        - If this is a job description answer, does every subject that <KONTEKS> holds appear,
+          and does every duty, indicator, and competency from the document appear?
 
         If even one item is doubtful, DELETE that part. A short answer that is certainly correct
         beats a complete answer that is partly invented.
@@ -368,43 +547,63 @@ class ChatbotService
         return <<<'PROMPT'
         # EXAMPLES
 
-        ## Fully found
+        ## Factual question
         Q: "Berapa hak cuti tahunan?"
         A:
-        Ketentuannya tertulis sebagai berikut:
+        "Cuti tahunan diberikan sebanyak 12 (dua belas) hari kerja dalam satu tahun dan tidak
+        dapat diuangkan."
 
+        ## Procedural question
+        Q: "Bagaimana cara mengajukan cuti?"
+        A:
+        Langkahnya tertulis sebagai berikut:
+
+        1. "Pegawai mengajukan permohonan cuti melalui menu Cuti pada aplikasi HCMS."
+        2. "Atasan langsung memberikan persetujuan atau penolakan melalui aplikasi HCMS."
+        3. "Cuti yang telah disetujui tercatat secara otomatis pada data kehadiran pegawai."
+
+        ## Document-content question
+        Q: "Bagaimana ketentuan cuti yang berlaku?"
+        A:
         **Perihal: Cuti Tahunan**
         - "Cuti tahunan diberikan sebanyak 12 (dua belas) hari kerja dalam satu tahun dan tidak
           dapat diuangkan."
 
-        ## Several subjects at once
-        Q: "Bagaimana ketentuan cuti yang berlaku?"
-        A:
-        Berikut ketentuan yang tertulis di dokumen:
-
-        **Perihal: Definisi Cuti**
-        - "Cuti adalah hak pegawai untuk tidak masuk bekerja selama jangka waktu tertentu."
+        **Perihal: Pengajuan Cuti**
+        - "Pengajuan cuti dilakukan paling lambat 3 (tiga) hari kerja sebelum tanggal
+          pelaksanaan."
 
         **Perihal: Jenis-Jenis Hak Cuti**
         - "Cuti Tahunan"
         - "Cuti Besar"
         - "Cuti Sakit"
 
-        **Perihal: Pengajuan Cuti**
-        - "Pengajuan cuti dilakukan paling lambat 3 (tiga) hari kerja sebelum tanggal
-          pelaksanaan."
-
         ## Partially found
         Q: "Berapa hak cuti tahunan dan bagaimana kalau hangus?"
         A:
-        Untuk jumlah harinya, dokumen menyebutkan:
+        "Cuti tahunan diberikan sebanyak 12 (dua belas) hari kerja dalam satu tahun dan tidak
+        dapat diuangkan."
 
-        **Perihal: Cuti Tahunan**
-        - "Cuti tahunan diberikan sebanyak 12 (dua belas) hari kerja dalam satu tahun dan tidak
-          dapat diuangkan."
+        Ketentuan hangusnya cuti tidak saya temukan pada dokumen perusahaan yang tersedia.
 
-        Mengenai ketentuan hangusnya cuti, saya tidak menemukan pengaturannya pada dokumen
-        perusahaan yang tersedia.
+        ## Job description with sections missing from the document
+        Q: "Apa job description Staff Arsip?"
+        A:
+        **Perihal: Ringkasan Pekerjaan**
+        - "Tujuan posisi Staff Arsip: Menjamin dokumen perusahaan tersimpan rapi dan mudah
+          ditemukan kembali."
+
+        **Perihal: Tugas & Tanggung Jawab**
+        - "1. Mencatat setiap dokumen yang masuk dan keluar."
+        - "2. Menyimpan dokumen sesuai klasifikasi arsip."
+
+        **Perihal: Wewenang**
+        - "Wewenang non-finansial Staff Arsip: Menolak peminjaman arsip tanpa persetujuan
+          atasan."
+
+        [… every other subject that <KONTEKS> holds, in the same way …]
+
+        Bagian Indikator Kinerja dan Kualifikasi Umum tidak tercantum pada dokumen jabatan ini.
 
         ## A formula, shown per employee class
         Q: "Berapa potongan gaji kalau saya terlambat?"
@@ -474,18 +673,28 @@ class ChatbotService
             'en' => 'Write your signpost sentences in English.',
             'follow' => 'Ikuti bahasa yang dipakai pengguna.',
         ];
-        $lengthMap = [
-            'singkat' => 'Tampilkan hanya kutipan yang paling langsung menjawab.',
-            'sedang' => 'Tampilkan kutipan seperlunya.',
-            'detail' => 'Boleh menampilkan seluruh kutipan yang relevan.',
+        // Bentuk jawaban mengikuti jenis pertanyaan (ANSWER SHAPE). Pilihan
+        // "Panjang jawaban" di konsol tetap dipakai, tetapi hanya menggeser
+        // kadar rincian DI DALAM bentuk itu: satu pilihan untuk semua
+        // pertanyaan dulu membuat jawaban faktual bertele-tele dan jawaban
+        // dokumen terpotong. Pertanyaan faktual tetap satu sampai tiga kalimat
+        // walau admin memilih "detail".
+        $detailMap = [
+            'singkat' => 'Kadar rincian: hemat — di dalam bentuk jawaban yang sesuai, tampilkan hanya '
+                .'kutipan yang paling langsung menjawab.',
+            'sedang' => 'Kadar rincian: sedang — di dalam bentuk jawaban yang sesuai, tampilkan '
+                .'kutipan seperlunya.',
+            'detail' => 'Kadar rincian: lengkap — di dalam bentuk jawaban yang sesuai, boleh '
+                .'menampilkan seluruh kutipan yang relevan.',
         ];
 
         $L = [];
         $L[] = '# STYLE PREFERENCES (admin console)';
         $L[] = '';
-        $L[] = 'These preferences govern ONLY your signpost sentences. They can never relax';
-        $L[] = 'Rules 1–9: no preference may authorise paraphrasing, omitting a source, or';
-        $L[] = 'answering without a quote.';
+        $L[] = 'These preferences govern your signpost sentences and, through the detail level,';
+        $L[] = 'how much supporting quotation goes into the shape chosen under ANSWER SHAPE.';
+        $L[] = 'They can never relax Rules 1–9: no preference may authorise paraphrasing,';
+        $L[] = 'omitting a source, or answering without a quote.';
         $L[] = '';
         $L[] = "- You are \"{$cfg->bot_name}\", the document assistant inside {$cfg->company}.";
         if (trim($cfg->role ?? '')) {
@@ -494,7 +703,7 @@ class ChatbotService
         $L[] = '- Nada kalimat penunjuk: '.($toneMap[$cfg->tone] ?? $toneMap['ramah']).'.';
         $L[] = "- Sapa pengguna dengan \"{$cfg->address}\".";
         $L[] = '- '.($langMap[$cfg->language] ?? $langMap['id']);
-        $L[] = '- '.($lengthMap[$cfg->max_length] ?? $lengthMap['sedang']);
+        $L[] = '- '.($detailMap[$cfg->max_length] ?? $detailMap['sedang']);
         $L[] = '- '.($cfg->emoji
             ? 'Emoji boleh dipakai secukupnya pada kalimat penunjuk, tidak pernah di dalam kutipan.'
             : 'Jangan memakai emoji.');
@@ -524,32 +733,45 @@ class ChatbotService
     /**
      * Rakit blok <KONTEKS>.
      *
-     * @param  Collection<int, ChatbotKnowledge>  $allowed
-     * @return array{0: string, 1: list<string>, 2: bool}
+     * Potongan hasil pencarian ikut dikembalikan untuk dirakit menjadi chip;
+     * tanpa pencarian (pratinjau admin, retrieval dimatikan) tidak ada chip.
+     * Peta nomor `sumber` (elemen terakhir) selalu dibuat dari potongan yang
+     * benar-benar DIRENDER — termasuk pada jalur tanpa chip — karena nomor
+     * itulah yang dilihat model.
+     *
+     * @return array{0: string, 1: list<string>, 2: bool, 3: list<array{id:string,title:string,page:?int,version:string,text:string}>, 4: array<int, string>}
      */
-    protected function knowledgeFor(Collection $allowed, ?string $question): array
+    protected function knowledgeFor(?string $question, ?string $searchQuery): array
     {
-        if ($allowed->isEmpty()) {
-            return [$this->renderKonteks([]), [], false];
-        }
-
         // Tanpa pertanyaan (pratinjau admin) tampilkan seluruh basis pengetahuan.
+        //
+        // ready(): entri yang masih diantre/di-OCR belum punya isi, dan entri
+        // gagal hanya memuat alasan kegagalan — keduanya tidak boleh ikut.
         if ($question === null || ! config('chatbot.retrieval.enabled')) {
+            $allowed = ChatbotKnowledge::ready()->get();
             $passages = $this->wholeEntries($allowed);
 
             return [
                 $this->renderKonteks($passages),
                 $allowed->pluck('title')->all(),
                 $passages !== [],
+                [],
+                $this->citations($passages),
             ];
         }
 
-        $found = $this->retriever->retrieve($question, $allowed);
+        // Dengan pertanyaan, yang dimuat hanya KANDIDAT dari indeks FULLTEXT —
+        // bukan seluruh basis pengetahuan, yang sejak berkas jobdesc dipecah
+        // per jabatan berukuran ±3,25 juta karakter. Pencariannya dilebarkan
+        // bertahap sebelum menyerah, lihat KnowledgeRetriever::search().
+        $found = $this->retriever->search((string) $searchQuery, $question);
 
         return [
             $this->renderKonteks($found['passages']),
             $found['sources'],
             $found['matched'],
+            $found['passages'],
+            $this->citations($found['passages']),
         ];
     }
 
@@ -567,6 +789,12 @@ class ChatbotService
      * `id` tetap dikirim supaya model mengenali dua potongan dari dokumen
      * yang sama (awalan doc_12_) tanpa pernah tahu dokumen itu bernama apa.
      *
+     * `sumber` adalah nomor entri yang dipakai model di penanda [SUMBER: …]
+     * untuk menyatakan dokumen mana yang benar-benar ia kutip. Potongan dari
+     * entri yang sama bernomor sama, karena yang ditampilkan kepada pegawai
+     * adalah judul entrinya. Judulnya sendiri TETAP tidak dikirim — nomor
+     * diterjemahkan kembali menjadi judul di sisi server.
+     *
      * @param  list<array{id:string,title:string,page:?int,version:string,text:string}>  $passages
      */
     protected function renderKonteks(array $passages): string
@@ -581,6 +809,11 @@ class ChatbotService
 
         foreach ($passages as $p) {
             $attrs = sprintf('id="%s"', $this->attr($p['id']));
+            $entry = $this->entryId($p['id']);
+
+            if ($entry !== null) {
+                $attrs .= sprintf(' sumber="%d"', $entry);
+            }
 
             $blocks[] = "<DOKUMEN {$attrs}>\n".trim($p['text'])."\n</DOKUMEN>";
         }

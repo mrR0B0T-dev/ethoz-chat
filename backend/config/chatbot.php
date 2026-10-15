@@ -367,6 +367,42 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Pertanyaan lanjutan
+    |--------------------------------------------------------------------------
+    |
+    | Balasan seperti "ya boleh" atau "kalau wewenangnya?" tidak memuat kata
+    | yang bisa dicari — maksudnya ada di giliran sebelumnya. Pesan seperti itu
+    | ditulis ulang menjadi pertanyaan utuh sebelum dokumen dicari (lihat
+    | App\Services\FollowUpResolver). Pertanyaan yang berdiri sendiri tidak
+    | tersentuh dan tidak memicu panggilan API tambahan.
+    |
+    | Modelnya diatur di services.anthropic.rewrite_model
+    | (ANTHROPIC_REWRITE_MODEL), terpisah dari model penjawab.
+    |
+    */
+
+    'followup' => [
+        // Mati = langsung heuristik dari riwayat, tanpa panggilan API sama sekali.
+        'rewrite' => (bool) env('CHATBOT_FOLLOWUP_REWRITE', true),
+
+        // Keluarannya satu kalimat pertanyaan.
+        'max_tokens' => (int) env('CHATBOT_REWRITE_MAX_TOKENS', 150),
+
+        // Detik. Lewat dari ini heuristik yang dipakai.
+        'timeout' => (int) env('CHATBOT_REWRITE_TIMEOUT', 10),
+
+        // Berapa pesan riwayat terakhir yang ikut dikirim ke model penulis ulang.
+        'history_messages' => (int) env('CHATBOT_REWRITE_HISTORY', 6),
+
+        // Batas satu pesan riwayat yang dikirim; sisanya dipotong kepala + ekor.
+        'message_chars' => (int) env('CHATBOT_REWRITE_MESSAGE_CHARS', 1500),
+
+        // Heuristik: berapa karakter TERAKHIR jawaban asisten yang dipakai.
+        'tail_chars' => (int) env('CHATBOT_FOLLOWUP_TAIL_CHARS', 300),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | Riwayat percakapan
     |--------------------------------------------------------------------------
     */

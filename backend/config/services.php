@@ -38,6 +38,22 @@ return [
     'anthropic' => [
         'key' => env('ANTHROPIC_API_KEY'),
         'model' => env('ANTHROPIC_MODEL', 'claude-haiku-4-5-20251001'),
+
+        // Alamat Messages API. Ubah hanya untuk gateway/proxy perusahaan, atau
+        // hulu tiruan saat menguji aliran SSE dari ujung ke ujung.
+        'base_url' => env('ANTHROPIC_BASE_URL', 'https://api.anthropic.com'),
+
+        /*
+         | Model murah untuk menulis ulang pertanyaan lanjutan ("ya boleh",
+         | "kalau wewenangnya?") menjadi kueri pencarian — lihat
+         | App\Services\FollowUpResolver. Sengaja terpisah dari model penjawab:
+         | tugasnya sepele dan Haiku ±20× lebih murah.
+         |
+         | Permintaannya mematikan thinking. Claude Sonnet 5.5 dan Opus 5.5
+         | menolak itu dengan 400 — jangan arahkan ke sana, atau penulisan ulang
+         | selalu gagal dan jatuh ke heuristik (tercatat sebagai warning di log).
+         */
+        'rewrite_model' => env('ANTHROPIC_REWRITE_MODEL', 'claude-haiku-5-5'),
     ],
 
 ];

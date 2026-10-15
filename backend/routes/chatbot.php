@@ -44,6 +44,14 @@ Route::middleware('can:manage-chatbot')->prefix('admin/chatbot')->group(function
     // Dipantau konsol selagi ada dokumen yang masih diekstrak/di-OCR.
     Route::get('documents/status', [ChatbotDocumentController::class, 'status'])
         ->name('chatbot.documents.status');
+
+    // Masa berlaku dokumen: daftar, ubah, dan tandai digantikan. {document}
+    // dibatasi angka supaya tidak menelan "documents/status" di atas.
+    Route::get('documents', [ChatbotDocumentController::class, 'index'])->name('chatbot.documents.index');
+    Route::put('documents/{document}', [ChatbotDocumentController::class, 'update'])
+        ->whereNumber('document')->name('chatbot.documents.update');
+    Route::post('documents/{document}/supersede', [ChatbotDocumentController::class, 'supersede'])
+        ->whereNumber('document')->name('chatbot.documents.supersede');
     Route::apiResource('knowledge', ChatbotKnowledgeController::class)
         ->only(['index', 'store', 'update', 'destroy']);
 

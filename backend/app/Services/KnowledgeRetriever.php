@@ -41,6 +41,54 @@ class KnowledgeRetriever
     /** Batas kata pada kueri FULLTEXT — cukup untuk pertanyaan sepanjang apa pun. */
     private const MAX_QUERY_TERMS = 12;
 
+    /** Konstanta peredam reciprocal rank fusion — nilai lazimnya, lihat fuse(). */
+    private const FUSION_K = 60;
+
+    /**
+     * Pencarian untuk satu giliran percakapan, dilebarkan bertahap sebelum
+     * menyerah.
+     *
+     * $query adalah kueri hasil resolusi percakapan (FollowUpResolver);
+     * $original adalah pesan pengguna apa adanya. Untuk pertanyaan yang
+     * berdiri sendiri keduanya sama, dan tahap 1–2 persis jalur lama.
+     *
+     *   1. Kandidat FULLTEXT dari KEDUA teks bila berbeda — digabung, yang
+     *      ganda dibuang per id, diperingkat ulang (candidatesFor()). Tulisan
+     *      ulang yang meleset tidak menghapus maksud harfiah pengguna.
+     *   2. Potongan dinilai dengan kata dari kedua teks (retrieve()).
+     *   3. Masih kosong: entri yang JUDULNYA memuat dua kata terpanjang
+     *      kueri (titleMatches()).
+     *   4. Baru setelah itu matched=false — controller membalas penolakan
+     *      baku tanpa memanggil model.
+     *
+     * Setiap jalur tetap melewati ChatbotKnowledge::ready() di dalam SQL.
+     *
+     * @return array{passages: list<array{id:string,title:string,page:?int,version:string,text:string}>, sources: list<string>, matched: bool}
+     */
+    public function search(string $query, ?string $original = null): array
+    {
+        $texts = [$query];
+
+        if ($original !== null && trim($original) !== '' && trim($original) !== trim($query)) {
+            $texts[] = $original;
+        }
+
+        $text = implode("\n", $texts);
+        $rows = $this->candidatesFor($texts);
+        $found = $this->retrieve($text, $rows);
+
+        if ($found['matched']) {
+            return $found;
+        }
+
+        // Hanya entri yang belum dinilai di atas. Bila tahap 1 sudah memindai
+        // seluruh entri (tanpa FULLTEXT / tanpa hasil), tidak ada yang tersisa.
+        $seen = $rows->pluck('id')->flip();
+        $titled = $this->titleMatches($query)->reject(fn ($row) => $seen->has($row->id));
+
+        return $titled->isEmpty() ? $found : $this->retrieve($text, $titled->values());
+    }
+
     /**
      * Entri yang layak dinilai untuk pertanyaan ini.
      *
@@ -60,19 +108,126 @@ class KnowledgeRetriever
      */
     public function candidates(string $question): Collection
     {
-        $booleanQuery = $this->booleanQuery($question);
+        return $this->candidatesFor([$question]);
+    }
 
-        if ($booleanQuery === null || ! $this->fulltextAvailable()) {
+    /**
+     * Kandidat untuk beberapa teks sekaligus — kueri hasil resolusi dan pesan
+     * asli pengguna (lihat search()).
+     *
+     * Tiap teks menjadi kueri FULLTEXT sendiri dan hasilnya digabung lewat
+     * peringkat (fuse()). Teks tanpa kata bermakna ("ya") dilewati, alih-alih
+     * memicu pemindaian penuh; jalur pemindaian penuh selebihnya sama persis
+     * dengan candidates().
+     *
+     * @param  list<string>  $texts
+     * @return Collection<int, ChatbotKnowledge>
+     */
+    protected function candidatesFor(array $texts): Collection
+    {
+        $queries = array_values(array_unique(array_filter(
+            array_map(fn (string $text) => $this->booleanQuery($text), $texts),
+        )));
+
+        if ($queries === [] || ! $this->fulltextAvailable()) {
             return ChatbotKnowledge::ready()->get();
         }
 
         $limit = max(1, (int) config('chatbot.retrieval.candidate_rows'));
 
-        $rows = $this->matching(ChatbotKnowledge::ready(), $booleanQuery)
-            ->limit($limit)
-            ->get();
+        $rows = $this->fuse(
+            array_map(fn (string $query) => $this->fulltextRows($query, $limit), $queries),
+            $limit,
+        );
 
         return $rows->isEmpty() ? ChatbotKnowledge::ready()->get() : $rows;
+    }
+
+    /**
+     * Satu kueri FULLTEXT: entri ready() yang cocok, urut relevansi.
+     *
+     * Satu-satunya tempat MATCH … AGAINST dijalankan — pengujian (SQLite,
+     * tanpa FULLTEXT) menggantinya untuk meniru MySQL.
+     *
+     * @return Collection<int, ChatbotKnowledge>
+     */
+    protected function fulltextRows(string $booleanQuery, int $limit): Collection
+    {
+        return $this->matching(ChatbotKnowledge::ready(), $booleanQuery)
+            ->limit($limit)
+            ->get();
+    }
+
+    /**
+     * Gabungkan beberapa daftar hasil FULLTEXT menjadi satu peringkat.
+     *
+     * Skor MATCH dari dua kueri yang berbeda tidak bisa dibandingkan, jadi
+     * yang dipakai PERINGKAT-nya (reciprocal rank fusion): entri yang
+     * ditemukan kedua kueri naik ke atas, sisanya berselang-seling, dan
+     * daftar pertama — kueri hasil resolusi — menang bila seri. Entri yang
+     * sama hanya muncul sekali. Satu daftar saja kembali dalam urutan aslinya.
+     *
+     * @param  list<Collection<int, ChatbotKnowledge>>  $lists
+     * @return Collection<int, ChatbotKnowledge>
+     */
+    protected function fuse(array $lists, int $limit): Collection
+    {
+        $rows = [];
+        $scores = [];
+
+        foreach ($lists as $list) {
+            foreach ($list->values() as $rank => $row) {
+                $rows[$row->id] ??= $row;
+                $scores[$row->id] = ($scores[$row->id] ?? 0) + 1 / (self::FUSION_K + $rank);
+            }
+        }
+
+        // arsort() stabil sejak PHP 8: yang seri tetap dalam urutan masuknya.
+        arsort($scores);
+
+        return collect(array_keys(array_slice($scores, 0, $limit, true)))
+            ->map(fn ($id) => $rows[$id])
+            ->values();
+    }
+
+    /**
+     * Upaya terakhir sebelum menyerah: entri yang JUDULNYA memuat dua kata
+     * terpanjang kueri, lewat LIKE '%…%'.
+     *
+     * FULLTEXT hanya mengenali AWALAN kata — "nilai*" tidak menemukan
+     * "Penilaian" — dan kandidatnya dibatasi candidate_rows. LIKE pada judul
+     * menangkap kata di tengah, dan murah karena judul pendek.
+     *
+     * KEDUA kata wajib ada (AND), bukan salah satu: satu kata panjang yang
+     * umum ("perusahaan", "ketentuan") ada di puluhan judul. Menariknya akan
+     * mengirim dokumen yang tidak berkaitan ke model untuk pertanyaan yang
+     * jawabannya memang tidak ada — penolakan baku harus tetap terjadi.
+     *
+     * @return Collection<int, ChatbotKnowledge>
+     */
+    protected function titleMatches(string $query): Collection
+    {
+        $terms = $this->terms($query);
+
+        // usort() stabil: kata yang sama panjang tetap urut kemunculan.
+        usort($terms, fn (string $a, string $b) => mb_strlen($b) <=> mb_strlen($a));
+        $longest = array_slice($terms, 0, 2);
+
+        if ($longest === []) {
+            return collect();
+        }
+
+        $rows = ChatbotKnowledge::ready();
+
+        // Kata hanya berisi huruf/angka (tokenize()), jadi tidak ada % atau _
+        // yang perlu di-escape.
+        foreach ($longest as $term) {
+            $rows->where('title', 'like', '%'.$term.'%');
+        }
+
+        return $rows->orderBy('id')
+            ->limit(max(1, (int) config('chatbot.retrieval.candidate_rows')))
+            ->get();
     }
 
     /**
@@ -89,13 +244,27 @@ class KnowledgeRetriever
      */
     public function booleanQuery(string $question): ?string
     {
-        $terms = array_slice(array_values(array_unique($this->tokenize($question))), 0, self::MAX_QUERY_TERMS);
+        $terms = array_slice($this->terms($question), 0, self::MAX_QUERY_TERMS);
 
         if ($terms === []) {
             return null;
         }
 
         return implode(' ', array_map(fn ($term) => $term.'*', $terms));
+    }
+
+    /**
+     * Kata yang bisa dicari dari sebuah teks: unik, dalam urutan kemunculan.
+     *
+     * Publik supaya FollowUpResolver menghitung "berapa kata yang bisa
+     * dicari" dengan aturan yang SAMA persis dengan pencariannya sendiri —
+     * termasuk batas 3 huruf (innodb_ft_min_token_size) dan kata umumnya.
+     *
+     * @return list<string>
+     */
+    public function terms(string $text): array
+    {
+        return array_values(array_unique($this->tokenize($text)));
     }
 
     /**

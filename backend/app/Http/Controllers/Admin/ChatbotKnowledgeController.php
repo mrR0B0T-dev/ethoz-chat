@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Models\ChatbotKnowledge;
+use App\Services\JobPositionParser;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
 
@@ -14,7 +15,7 @@ class ChatbotKnowledgeController extends Controller
         return ChatbotKnowledge::latest()->get();
     }
 
-    public function store(Request $r)
+    public function store(Request $r, JobPositionParser $positions)
     {
         $data = $this->rules($r);
 
@@ -23,10 +24,14 @@ class ChatbotKnowledgeController extends Controller
 
         // refresh() agar kolom bernilai bawaan DB (is_active, source, char_count)
         // ikut terkirim — bentuk JSON-nya jadi sama dengan index().
-        return ChatbotKnowledge::create($data)->refresh();
+        $knowledge = ChatbotKnowledge::create($data)->refresh();
+
+        $positions->syncFor($knowledge);
+
+        return $knowledge;
     }
 
-    public function update(Request $r, ChatbotKnowledge $knowledge)
+    public function update(Request $r, ChatbotKnowledge $knowledge, JobPositionParser $positions)
     {
         $data = $this->rules($r);
 
@@ -45,6 +50,11 @@ class ChatbotKnowledgeController extends Controller
         }
 
         $knowledge->update($data);
+
+        // Isinya berubah, jadi baris jabatannya ikut dibaca ulang — entri yang
+        // tidak lagi berupa job description kehilangan barisnya, bukan
+        // meninggalkan data basi yang masih ikut terhitung.
+        $positions->syncFor($knowledge);
 
         return $knowledge;
     }

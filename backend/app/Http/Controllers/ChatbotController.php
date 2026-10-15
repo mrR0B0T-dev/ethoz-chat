@@ -5,6 +5,8 @@ namespace App\Http\Controllers;
 use App\Models\ChatbotConversation;
 use App\Models\ChatbotMessage;
 use App\Services\ChatbotService;
+use App\Services\SourceMarker;
+use App\Services\SourceMarkerStream;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Http;
@@ -14,6 +16,21 @@ class ChatbotController extends Controller
 {
     /** Balasan cadangan saat asisten tidak bisa dihubungi. */
     private const FALLBACK_REPLY = 'Maaf, asisten sedang sibuk. Coba lagi sebentar.';
+
+    /** Catatan untuk jawaban yang sudah tampil sebagian lalu terputus. */
+    private const INTERRUPTED_NOTE = 'Jawaban terputus sebelum selesai. Silakan coba lagi.';
+
+    /**
+     * Batas hulu diam per pembacaan aliran (detik). Model berpikir dulu
+     * sebelum menulis, jadi jedanya bisa panjang, tetapi tidak tanpa batas.
+     */
+    private const STREAM_IDLE_TIMEOUT = 120;
+
+    /** Jeda tanpa keluaran sebelum komentar penjaga koneksi dikirim (detik). */
+    private const KEEPALIVE_SECONDS = 15;
+
+    /** Batas waktu skrip untuk satu aliran (detik). */
+    private const STREAM_TIME_LIMIT = 600;
 
     public function send(Request $request, ChatbotService $service)
     {
@@ -30,7 +47,12 @@ class ChatbotController extends Controller
 
         $this->record($conversation, 'user', $question);
 
-        $context = $service->build($question);
+        // Dokumen dicari dari SELURUH percakapan, bukan pesan terakhir saja:
+        // "ya boleh" atas tawaran asisten tidak memuat satu pun kata yang bisa
+        // dicari. Yang diberikan riwayat utuh dari klien, bukan $messages yang
+        // sudah dipangkas untuk model — tawaran yang dirujuk "ya" bisa saja
+        // berada di giliran yang terpangkas.
+        $context = $service->buildFor($data['messages']);
 
         // Tidak ada satu pun potongan dokumen yang cocok: balas penolakan baku
         // TANPA memanggil model. Ini menutup satu kelas halusinasi seluruhnya —
@@ -54,7 +76,7 @@ class ChatbotController extends Controller
                 'x-api-key' => $apiKey,
                 'anthropic-version' => '2023-06-01',
                 'content-type' => 'application/json',
-            ])->timeout(60)->post('https://api.anthropic.com/v1/messages', [
+            ])->timeout(60)->post($this->messagesUrl(), [
                 'model' => config('services.anthropic.model'),
                 'max_tokens' => (int) config('chatbot.grounded.max_tokens'),
                 // JANGAN kirim temperature / top_p / top_k. Claude Sonnet 5
@@ -93,9 +115,26 @@ class ChatbotController extends Controller
             );
         }
 
-        $reply = collect($response->json('content'))
-            ->where('type', 'text')->pluck('text')->implode("\n");
-        $reply = trim($reply) ?: 'Maaf, saya belum bisa memproses itu.';
+        // Penanda [SUMBER: …] di ujung jawaban dipotong SEBELUM apa pun
+        // disimpan atau dikirim: riwayat yang dibuka ulang pun tidak boleh
+        // memperlihatkannya.
+        $answer = SourceMarker::strip(
+            collect($response->json('content'))->where('type', 'text')->pluck('text')->implode("\n")
+        );
+        $reply = trim($answer['text']);
+
+        // Jawaban yang isinya hanya penanda tidak punya kutipan untuk disumberi.
+        $cited = $reply === ''
+            ? null
+            : $this->citedSources(
+                $answer['markers'],
+                $context,
+                $reply,
+                $service->refusal(),
+                complete: $response->json('stop_reason') !== 'max_tokens',
+            );
+
+        $reply = $reply ?: 'Maaf, saya belum bisa memproses itu.';
 
         $message = $this->record($conversation, 'assistant', $reply, [
             'outcome' => $context['matched'] ? ChatbotMessage::ANSWERED : ChatbotMessage::NO_CONTEXT,
@@ -103,14 +142,19 @@ class ChatbotController extends Controller
             'input_tokens' => $response->json('usage.input_tokens'),
             'output_tokens' => $response->json('usage.output_tokens'),
             'model' => $response->json('model') ?: config('services.anthropic.model'),
-            'sources' => $context['sources'],
+            'sources' => $cited['sources'] ?? [],
         ]);
+
+        if ($cited !== null) {
+            $this->logCitations($message->id, $context, $cited);
+        }
 
         return response()->json([
             'reply' => $reply,
             'conversation_id' => $conversation->id,
             'message_id' => $message->id,
-            'sources' => $context['sources'],
+            'sources' => $cited['sources'] ?? [],
+            'source_details' => $this->sourceDetails($cited['sources'] ?? [], $context),
         ]);
     }
 
@@ -120,6 +164,24 @@ class ChatbotController extends Controller
      * Pegawai melihat teks tumbuh kata demi kata, bukan layar kosong hingga
      * 60 detik. Baris jawaban dibuat lebih dulu agar id-nya bisa dikirim di
      * awal — tombol penilaian sudah aktif sebelum jawaban selesai.
+     *
+     * Peristiwa ke klien, berurutan:
+     *
+     *   meta         {conversation_id, message_id, sources}   paling awal
+     *   delta        {text}                                    berulang
+     *   sources      {sources: [judul …]}                      setelah teks selesai
+     *   suggestions  {suggestions: [{label, question} …]}      setelah teks selesai
+     *   error        {message, reply}                          bila gagal, menggantikan dua di atas
+     *   done         {message_id, latency_ms}                  selalu terakhir
+     *
+     * `meta`, `error.reply`, dan isi `done` dipertahankan untuk aplikasi versi
+     * lama yang sudah terpasang di ponsel pegawai: id pesan untuk tombol
+     * penilaian dibaca dari sana, dan peristiwa yang tidak dikenal diabaikan.
+     *
+     * Sumber yang SAH adalah peristiwa `sources`: dokumen yang benar-benar
+     * dikutip, menurut penanda [SUMBER: …] di ujung jawaban. `meta.sources`
+     * dikirim sebelum jawaban ada, jadi isinya hanya bisa seluruh hasil
+     * pencarian — dipertahankan demi bentuk peristiwanya, jangan ditampilkan.
      */
     public function stream(Request $request, ChatbotService $service)
     {
@@ -143,7 +205,8 @@ class ChatbotController extends Controller
         $conversation = $this->conversationFor($request, $question);
         $this->record($conversation, 'user', $question);
 
-        $context = $service->build($question);
+        // Sama seperti send(): pencarian membaca seluruh percakapan.
+        $context = $service->buildFor($data['messages']);
 
         // Sama seperti jalur biasa: tanpa potongan dokumen yang cocok, model
         // tidak dipanggil sama sekali. Penolakannya tetap dialirkan lewat SSE
@@ -164,9 +227,10 @@ class ChatbotController extends Controller
         }
 
         $answer = $this->record($conversation, 'assistant', '', ['sources' => $context['sources']]);
+        $refusal = $service->refusal();
 
         return response()->stream(
-            fn () => $this->relay($apiKey, $messages, $context, $conversation, $answer),
+            fn () => $this->relay($apiKey, $messages, $context, $conversation, $answer, $refusal),
             200,
             $this->streamHeaders(),
         );
@@ -188,18 +252,34 @@ class ChatbotController extends Controller
     /** Alirkan penolakan baku tanpa pernah menyentuh API model. */
     protected function relayRefusal(ChatbotConversation $conversation, ChatbotMessage $answer, string $refusal): void
     {
+        $this->openStream();
         $this->emit('meta', [
             'conversation_id' => $conversation->id,
             'message_id' => $answer->id,
             'sources' => [],
         ]);
         $this->emit('delta', ['text' => $refusal]);
+        $this->emit('sources', ['sources' => [], 'source_details' => []]);
+        $this->emit('suggestions', ['suggestions' => []]);
         $this->emit('done', ['message_id' => $answer->id, 'latency_ms' => 0]);
     }
 
-    /** Teruskan aliran dari Anthropic ke klien, lalu simpan hasil + metrik. */
-    protected function relay(string $apiKey, array $messages, array $context, ChatbotConversation $conversation, ChatbotMessage $answer): void
+    /**
+     * Teruskan aliran dari Anthropic ke klien, lalu simpan hasil + metrik.
+     *
+     * Yang diteruskan hanya teks (content_block_delta bertipe text_delta):
+     * model 5.x berpikir lebih dulu, dan thinking_delta / signature_delta
+     * bukan untuk dibaca pegawai.
+     *
+     * Aliran dianggap SELESAI hanya bila message_stop diterima. Koneksi hulu
+     * yang putus di tengah dulu terbaca sebagai jawaban utuh — pegawai melihat
+     * jawaban terpotong tanpa tanda apa pun. Kini klien menerima `error`, teks
+     * yang sudah tampil tetap ada, dan koneksi ditutup rapi dengan `done`.
+     */
+    protected function relay(string $apiKey, array $messages, array $context, ChatbotConversation $conversation, ChatbotMessage $answer, string $refusal): void
     {
+        $this->openStream();
+
         $this->emit('meta', [
             'conversation_id' => $conversation->id,
             'message_id' => $answer->id,
@@ -207,19 +287,32 @@ class ChatbotController extends Controller
         ]);
 
         $startedAt = microtime(true);
-        $text = '';
-        $inputTokens = null;
-        $outputTokens = null;
+        $text = '';    // seluruh teks dari hulu, termasuk penanda sumber
+        $shown = '';   // yang benar-benar dikirim ke pegawai
+        // Penanda [SUMBER: …] tiba sepotong demi sepotong di ujung aliran.
+        // Penyaring ini menahan "[" yang masih mungkin menjadi awal penanda
+        // dan tidak pernah meneruskannya — "[SUMB" tidak sempat tampil.
+        $filter = new SourceMarkerStream;
+        $usage = ['input_tokens' => null, 'output_tokens' => null];
         $model = config('services.anthropic.model');
-        $failed = false;
+        $stopReason = null;
+        $complete = false; // message_stop diterima
+        $failed = false;   // hulu menolak, mengirim galat, atau putus
+        $aborted = false;  // pegawai menutup koneksi (tombol Hentikan)
 
         try {
             $response = Http::withHeaders([
                 'x-api-key' => $apiKey,
                 'anthropic-version' => '2023-06-01',
                 'content-type' => 'application/json',
-            ])->withOptions(['stream' => true])->timeout(120)
-                ->post('https://api.anthropic.com/v1/messages', [
+            ])
+                // stream=true membuat Guzzle memakai StreamHandler: potongan
+                // dibaca begitu tiba, bukan setelah jawaban utuh terunduh.
+                // Batas waktunya berlaku PER PEMBACAAN — jawaban panjang tidak
+                // terpotong, hulu yang macet tetap dihentikan.
+                ->withOptions(['stream' => true])
+                ->timeout(self::STREAM_IDLE_TIMEOUT)
+                ->post($this->messagesUrl(), [
                     'model' => $model,
                     'max_tokens' => (int) config('chatbot.grounded.max_tokens'),
                     // Lihat catatan di send(): tanpa temperature / top_p / top_k.
@@ -242,42 +335,94 @@ class ChatbotController extends Controller
             } else {
                 $body = $response->toPsrResponse()->getBody();
                 $buffer = '';
+                $lastWrite = microtime(true);
 
-                while (! $body->eof()) {
-                    $buffer .= $body->read(2048);
+                while (! $complete && ! $failed && ! $body->eof()) {
+                    $chunk = $body->read(2048);
+
+                    if ($chunk === '' && $body->getMetadata('timed_out')) {
+                        Log::error('Chatbot(stream): hulu diam melewati batas tunggu.', [
+                            'detik' => self::STREAM_IDLE_TIMEOUT,
+                        ]);
+                        $failed = true;
+
+                        break;
+                    }
 
                     // Sisakan penggalan terakhir yang mungkin belum utuh.
-                    $lines = explode("\n", $buffer);
+                    $lines = explode("\n", $buffer.$chunk);
                     $buffer = array_pop($lines);
 
                     foreach ($lines as $line) {
-                        $line = trim($line);
-                        if (! str_starts_with($line, 'data:')) {
-                            continue;
+                        $event = $this->upstreamEvent($line);
+
+                        switch ($event['type'] ?? '') {
+                            case 'message_start':
+                                $model = $event['message']['model'] ?? $model;
+                                $usage = $this->usage($usage, $event['message']['usage'] ?? []);
+                                break;
+                            case 'content_block_delta':
+                                $piece = ($event['delta']['type'] ?? '') === 'text_delta'
+                                    ? (string) ($event['delta']['text'] ?? '')
+                                    : '';
+
+                                if ($piece !== '') {
+                                    $text .= $piece;
+                                    $safe = $filter->push($piece);
+
+                                    // Potongan yang seluruhnya tertahan tidak
+                                    // dikirim sebagai delta kosong.
+                                    if ($safe !== '') {
+                                        $shown .= $safe;
+                                        $this->emit('delta', ['text' => $safe]);
+                                        $lastWrite = microtime(true);
+                                    }
+                                }
+                                break;
+                            case 'message_delta':
+                                $usage = $this->usage($usage, $event['usage'] ?? []);
+                                $stopReason = $event['delta']['stop_reason'] ?? $stopReason;
+                                break;
+                            case 'message_stop':
+                                $complete = true;
+                                break;
+                            case 'error':
+                                Log::error('Chatbot(stream): galat di tengah aliran.', ['event' => $event]);
+                                $failed = true;
+                                break;
                         }
 
-                        $event = json_decode(trim(substr($line, 5)), true);
-                        if (! is_array($event)) {
-                            continue;
-                        }
-
-                        $type = $event['type'] ?? '';
-
-                        if ($type === 'content_block_delta' && isset($event['delta']['text'])) {
-                            $piece = (string) $event['delta']['text'];
-                            $text .= $piece;
-                            $this->emit('delta', ['text' => $piece]);
-                        } elseif ($type === 'message_start') {
-                            $inputTokens = $event['message']['usage']['input_tokens'] ?? null;
-                            $model = $event['message']['model'] ?? $model;
-                        } elseif ($type === 'message_delta') {
-                            $outputTokens = $event['usage']['output_tokens'] ?? $outputTokens;
-                        } elseif ($type === 'error') {
-                            Log::error('Chatbot(stream): galat di tengah aliran.', ['event' => $event]);
-                            $failed = true;
+                        // Satu pembacaan bisa memuat beberapa peristiwa: apa pun
+                        // sesudah galat atau message_stop tidak diteruskan.
+                        if ($failed || $complete) {
+                            break;
                         }
                     }
+
+                    // Model berpikir dulu sebelum menulis — bisa belasan detik
+                    // tanpa teks. Komentar SSE menjaga proxy tetap mengalirkan.
+                    if (microtime(true) - $lastWrite >= self::KEEPALIVE_SECONDS) {
+                        $this->keepAlive();
+                        $lastWrite = microtime(true);
+                    }
+
+                    // Pegawai menekan "Hentikan": berhenti membaca hulu supaya
+                    // token tidak terus terbuang untuk jawaban yang tidak dibaca.
+                    if (connection_aborted()) {
+                        $aborted = true;
+
+                        break;
+                    }
                 }
+
+                if (! $complete && ! $failed && ! $aborted) {
+                    Log::error('Chatbot(stream): aliran hulu berakhir sebelum selesai.', [
+                        'karakter_diterima' => mb_strlen($text),
+                    ]);
+                    $failed = true;
+                }
+
+                $body->close();
             }
         } catch (ConnectionException $e) {
             Log::error('Chatbot(stream): gagal menghubungi Anthropic.', ['error' => $e->getMessage()]);
@@ -288,31 +433,241 @@ class ChatbotController extends Controller
         }
 
         $latency = (int) round((microtime(true) - $startedAt) * 1000);
-        $text = trim($text);
 
-        // Aliran yang gagal SEBELUM ada teks dibalas pesan cadangan; bila teks
-        // sudah sebagian tampil, biarkan apa adanya agar tidak menghilang.
-        if ($text === '') {
-            $text = self::FALLBACK_REPLY;
+        // Yang masih ditahan penyaring pada titik ini pasti awal penanda —
+        // utuh atau terpotong — dan dibuang di SEMUA jalur, termasuk aliran
+        // yang putus di tengah penanda. Sisa yang aman (bila ada) masih
+        // dikirim, supaya yang tersimpan sama dengan yang tampil.
+        $tail = $filter->finish();
+
+        if ($tail !== '' && ! $aborted) {
+            $this->emit('delta', ['text' => $tail]);
+        }
+
+        // Yang disimpan adalah yang dilihat pegawai, bukan teks mentah dari
+        // hulu: riwayat yang dibuka ulang tidak boleh memuat penanda.
+        $shown = trim($shown.$tail);
+
+        if ($stopReason === 'max_tokens') {
+            Log::warning('Chatbot(stream): jawaban terpotong batas max_tokens.', ['message_id' => $answer->id]);
+        }
+
+        // Dihentikan pegawai: simpan apa yang sudah tampil. Tidak ada lagi
+        // yang mendengarkan, jadi tidak ada peristiwa yang dikirim.
+        if ($aborted) {
+            $answer->update([
+                'content' => $shown,
+                'outcome' => $shown === '' ? null : ChatbotMessage::ANSWERED,
+                'latency_ms' => $latency,
+                'input_tokens' => $usage['input_tokens'],
+                'output_tokens' => $usage['output_tokens'],
+                'model' => $model,
+            ]);
+
+            return;
+        }
+
+        // Gagal SEBELUM ada teks: pesan cadangan menjadi jawabannya. Gagal
+        // SETELAH teks sebagian tampil: teks itu dibiarkan apa adanya, dan
+        // klien diberi tahu bahwa jawabannya terputus.
+        $partial = $shown !== '';
+
+        if (! $partial) {
+            $shown = self::FALLBACK_REPLY;
             $failed = true;
         }
 
+        // Sumber hanya untuk jawaban yang selesai: jawaban yang gagal tidak
+        // menerima peristiwa `sources` sama sekali (kontrak aliran).
+        $cited = $failed ? null : $this->citedSources(
+            $filter->markers(),
+            $context,
+            $shown,
+            $refusal,
+            complete: $stopReason !== 'max_tokens',
+        );
+
         $answer->update([
-            'content' => $text,
+            'content' => $shown,
             'outcome' => $failed
                 ? ChatbotMessage::FALLBACK
                 : ($context['matched'] ? ChatbotMessage::ANSWERED : ChatbotMessage::NO_CONTEXT),
             'latency_ms' => $latency,
-            'input_tokens' => $inputTokens,
-            'output_tokens' => $outputTokens,
+            'input_tokens' => $usage['input_tokens'],
+            'output_tokens' => $usage['output_tokens'],
             'model' => $model,
-        ]);
+        ] + ($cited === null ? [] : ['sources' => $cited['sources']]));
 
         if ($failed) {
-            $this->emit('error', ['reply' => $text]);
+            $note = $partial ? self::INTERRUPTED_NOTE : self::FALLBACK_REPLY;
+            $this->emit('error', ['message' => $note, 'reply' => $note]);
+        } else {
+            $this->logCitations($answer->id, $context, $cited);
+
+            // Chip lanjutan dari potongan yang ditemukan hanya menyesatkan di
+            // bawah kalimat "tidak saya temukan" (Aturan 6).
+            $refused = $cited['refused'];
+
+            $this->emit('sources', [
+                'sources' => $cited['sources'],
+                'source_details' => $this->sourceDetails($cited['sources'], $context),
+            ]);
+            $this->emit('suggestions', ['suggestions' => $refused ? [] : $context['suggestions']]);
         }
 
         $this->emit('done', ['message_id' => $answer->id, 'latency_ms' => $latency]);
+    }
+
+    /**
+     * Siapkan keluaran untuk SSE.
+     *
+     * Buffer milik PHP sendiri — output_buffering di php.ini (php-fpm lazimnya
+     * 4096 byte) dan kompresi zlib — menahan potongan sampai penuh, sehingga
+     * jawaban muncul sekaligus di akhir. Keduanya dilepas. Buffer milik pihak
+     * lain (mis. penangkap keluaran saat pengujian) dibiarkan dan cukup
+     * di-flush oleh emit().
+     *
+     * ignore_user_abort: saat pegawai menekan "Hentikan", skrip tetap sempat
+     * menyimpan teks dan pemakaian token yang sudah diterima. Batas waktu
+     * dinaikkan karena jawaban panjang bisa melewati max_execution_time
+     * bawaan (30 detik) — di Windows, waktu menunggu jaringan ikut terhitung.
+     */
+    protected function openStream(): void
+    {
+        @set_time_limit(self::STREAM_TIME_LIMIT);
+        ignore_user_abort(true);
+        @ini_set('zlib.output_compression', '0');
+
+        while (ob_get_level() > 0
+            && in_array(ob_get_status()['name'] ?? '', ['default output handler', 'zlib output compression'], true)) {
+            if (! @ob_end_flush()) {
+                break;
+            }
+        }
+    }
+
+    /** Satu baris aliran hulu sebagai peristiwa, atau null bila bukan baris data. */
+    protected function upstreamEvent(string $line): ?array
+    {
+        $line = trim($line);
+
+        if (! str_starts_with($line, 'data:')) {
+            return null;
+        }
+
+        $event = json_decode(trim(substr($line, 5)), true);
+
+        return is_array($event) ? $event : null;
+    }
+
+    /**
+     * Gabungkan pemakaian token dari message_start dan message_delta. Angka
+     * pada message_delta adalah total AKHIR (kumulatif), jadi yang terakhir
+     * menang.
+     *
+     * @param  array{input_tokens: ?int, output_tokens: ?int}  $usage
+     * @return array{input_tokens: ?int, output_tokens: ?int}
+     */
+    protected function usage(array $usage, array $reported): array
+    {
+        foreach (['input_tokens', 'output_tokens'] as $key) {
+            if (isset($reported[$key]) && is_numeric($reported[$key])) {
+                $usage[$key] = (int) $reported[$key];
+            }
+        }
+
+        return $usage;
+    }
+
+    /**
+     * Sumber untuk satu jawaban yang selesai — dipakai /send dan /stream.
+     *
+     * Dasarnya penanda [SUMBER: …] dari model (SourceMarker::sources()),
+     * ditambah satu aturan: jawaban berupa penolakan baku (Aturan 6) tidak
+     * bersumber apa pun, baik model menulis [SUMBER: -] maupun lupa menulis
+     * penandanya. Pencarian bisa "menemukan" potongan lewat kata umum, dan
+     * sumber di bawah kalimat "tidak saya temukan" hanya menyesatkan.
+     *
+     * @param  list<array{text: string, closed: bool}>  $markers
+     * @return array{sources: list<string>, declared: list<int>, status: string, fallback: bool, refused: bool}
+     */
+    protected function citedSources(array $markers, array $context, string $text, string $refusal, bool $complete): array
+    {
+        $cited = SourceMarker::sources($markers, $context['citations'] ?? [], $context['sources'], $complete);
+        $cited['refused'] = $this->isRefusal($text, $refusal);
+
+        if ($cited['refused']) {
+            $cited['sources'] = [];
+        }
+
+        return $cited;
+    }
+
+    /**
+     * Keterangan berlaku tiap sumber, sejajar dengan daftar `sources`.
+     *
+     * `sources` sendiri tetap daftar judul — bentuknya dibaca aplikasi yang
+     * sudah terpasang. Nomor dokumen dan tanggal berlakunya dikirim di
+     * sampingnya, satu objek per judul dengan urutan yang sama; entri tanpa
+     * dokumen induk bernilai null.
+     *
+     * @param  list<string>  $sources
+     * @return list<array{title: string, nomor_dokumen: ?string, berlaku_sejak: ?string}>
+     */
+    protected function sourceDetails(array $sources, array $context): array
+    {
+        return array_map(fn (string $title) => ['title' => $title] + (
+            $context['source_details'][$title] ?? ['nomor_dokumen' => null, 'berlaku_sejak' => null]
+        ), $sources);
+    }
+
+    /**
+     * Catatan diagnosis (debug): dokumen yang dikirim ke model dibandingkan
+     * dengan dokumen yang ia nyatakan dipakai.
+     *
+     * `unused` yang besar dan terus-menerus berarti pencarian menarik masuk
+     * entri yang tidak pernah dipakai — bukti untuk menyetel pencarian kelak.
+     * Penanda yang tidak ada atau tidak terbaca juga tercatat di sini, supaya
+     * kepatuhan model terhadap penanda bisa dipantau.
+     *
+     * @param  array{sources: list<string>, declared: list<int>, status: string, fallback: bool, refused: bool}  $cited
+     */
+    protected function logCitations(int $messageId, array $context, array $cited): void
+    {
+        $retrieved = array_keys($context['citations'] ?? []);
+
+        // Selisih hanya bermakna bila model memang menyatakan sesuatu.
+        $stated = ! $cited['fallback'] || $cited['status'] === 'unknown_ids';
+
+        Log::debug(
+            $cited['fallback'] && ! $cited['refused']
+                ? 'Chatbot: penanda sumber tidak ada/tidak terbaca — seluruh hasil pencarian dipakai sebagai sumber.'
+                : 'Chatbot: sumber jawaban.',
+            [
+                'message_id' => $messageId,
+                'status' => $cited['status'],
+                'refused' => $cited['refused'],
+                'retrieved' => $retrieved,
+                'declared' => $cited['declared'],
+                'unused' => $stated ? array_values(array_diff($retrieved, $cited['declared'])) : null,
+                'unknown' => $stated ? array_values(array_diff($cited['declared'], $retrieved)) : null,
+                'sources' => $cited['sources'],
+            ],
+        );
+    }
+
+    /** Jawaban model berupa penolakan baku (Aturan 6)? */
+    protected function isRefusal(string $text, string $refusal): bool
+    {
+        $opening = trim(explode('.', $refusal, 2)[0]);
+
+        return $opening !== '' && str_starts_with(ltrim($text, " \t\n\"“"), $opening);
+    }
+
+    /** Endpoint Messages API. ANTHROPIC_BASE_URL dapat mengarahkannya ke gateway atau proxy. */
+    protected function messagesUrl(): string
+    {
+        return rtrim((string) config('services.anthropic.base_url'), '/').'/v1/messages';
     }
 
     /** Kirim satu peristiwa SSE dan dorong keluar dari buffer. */
@@ -321,9 +676,23 @@ class ChatbotController extends Controller
         echo 'event: '.$event."\n";
         echo 'data: '.json_encode($payload, JSON_UNESCAPED_UNICODE)."\n\n";
 
+        $this->flushOutput();
+    }
+
+    /** Komentar SSE — diabaikan klien, tetapi menjaga koneksi tetap hidup. */
+    protected function keepAlive(): void
+    {
+        echo ": keepalive\n\n";
+
+        $this->flushOutput();
+    }
+
+    protected function flushOutput(): void
+    {
         if (ob_get_level() > 0) {
             @ob_flush();
         }
+
         @flush();
     }
 
@@ -388,6 +757,7 @@ class ChatbotController extends Controller
             'conversation_id' => $conversation->id,
             'message_id' => $message->id,
             'sources' => [],
+            'source_details' => [],
         ]);
     }
 

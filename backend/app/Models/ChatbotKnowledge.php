@@ -4,6 +4,7 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class ChatbotKnowledge extends Model
 {
@@ -39,10 +40,27 @@ class ChatbotKnowledge extends Model
      *
      * Entri yang masih diantre/diproses isinya belum ada, dan entri gagal
      * hanya memuat alasan kegagalan — keduanya tidak boleh sampai ke model.
+     *
+     * Dokumen induknya juga harus masih berlaku (ChatbotDocument::valid()):
+     * pedoman yang kedaluwarsa, digantikan, belum berlaku, atau masih draf
+     * tidak boleh dikutip. Syarat ini sengaja diletakkan DI SINI — setiap
+     * jalur pencarian (FULLTEXT, pemindaian penuh, pencocokan judul, penemu
+     * jabatan, chip lanjutan, pratinjau) sudah melewati ready() di dalam SQL,
+     * jadi tidak ada jalur yang bisa terlewat dan batas LIMIT tetap tepat.
+     *
+     * Entri tanpa dokumen induk (entri lama, entri manual) tetap dipakai.
      */
     public function scopeReady(Builder $q): Builder
     {
-        return $q->where('is_active', true)->where('status', self::STATUS_DONE);
+        return $q->where('is_active', true)
+            ->where('status', self::STATUS_DONE)
+            ->where(fn (Builder $w) => $w->whereNull('document_id')
+                ->orWhereIn('document_id', ChatbotDocument::query()->valid()->select('id')));
+    }
+
+    public function document(): BelongsTo
+    {
+        return $this->belongsTo(ChatbotDocument::class, 'document_id');
     }
 
     /** Entri yang statusnya masih bergerak — dipantau konsol admin. */

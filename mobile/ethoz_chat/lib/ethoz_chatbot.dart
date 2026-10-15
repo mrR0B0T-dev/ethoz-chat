@@ -15,7 +15,7 @@ import 'dart:convert';
 // Web, dan dart:io tidak tersedia di sana. Deteksi platform memakai
 // defaultTargetPlatform dari foundation, yang aman di semua target.
 import 'package:flutter/foundation.dart'
-    show debugPrint, defaultTargetPlatform, kIsWeb, TargetPlatform;
+    show debugPrint, defaultTargetPlatform, kIsWeb, listEquals, TargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
@@ -76,6 +76,25 @@ class ChatbotException implements Exception {
 }
 
 // ── Model ────────────────────────────────────────────────────────
+
+/// Saran pertanyaan lanjutan dari server: [label] untuk chip, [question]
+/// untuk dikirim apa adanya saat chip diketuk — selalu pertanyaan utuh.
+class ChatSuggestion {
+  final String label;
+  final String question;
+  const ChatSuggestion(this.label, this.question);
+
+  /// Null bila bentuknya tidak dikenali; chip seperti itu dilewati saja.
+  static ChatSuggestion? fromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final label = raw['label'];
+    final question = raw['question'];
+    if (label is! String || question is! String) return null;
+    if (label.trim().isEmpty || question.trim().isEmpty) return null;
+    return ChatSuggestion(label.trim(), question.trim());
+  }
+}
+
 class ChatMessage {
   final String role; // 'user' | 'assistant'
   final String content;
@@ -84,14 +103,125 @@ class ChatMessage {
   /// pembuka dan pesan yang belum tersimpan.
   final int? id;
 
-  const ChatMessage(this.role, this.content, {this.id});
+  /// Judul dokumen yang benar-benar dikutip jawaban, urut dari yang paling
+  /// diandalkan — ditampilkan satu per baris oleh [ChatSourceList].
+  final List<String> sources;
+
+  /// Nomor dokumen dan tanggal berlaku tiap sumber, menurut judulnya —
+  /// ditampilkan di bawah judul sumber. Kosong untuk entri tanpa dokumen induk.
+  final Map<String, SourceDetail> sourceDetails;
+
+  /// Chip pertanyaan lanjutan; dikosongkan begitu pegawai mengirim pesan.
+  final List<ChatSuggestion> suggestions;
+
+  /// Catatan galat di bawah jawaban yang terputus. Bukan bagian jawaban:
+  /// tidak ikut disalin, dan tidak ikut dikirim ulang sebagai riwayat.
+  final String? error;
+
+  const ChatMessage(
+    this.role,
+    this.content, {
+    this.id,
+    this.sources = const [],
+    this.sourceDetails = const {},
+    this.suggestions = const [],
+    this.error,
+  });
 
   bool get isBot => role == 'assistant';
 
-  ChatMessage copyWith({String? content, int? id}) =>
-      ChatMessage(role, content ?? this.content, id: id ?? this.id);
+  ChatMessage copyWith({
+    String? content,
+    int? id,
+    List<String>? sources,
+    Map<String, SourceDetail>? sourceDetails,
+    List<ChatSuggestion>? suggestions,
+    String? error,
+  }) => ChatMessage(
+    role,
+    content ?? this.content,
+    id: id ?? this.id,
+    sources: sources ?? this.sources,
+    sourceDetails: sourceDetails ?? this.sourceDetails,
+    suggestions: suggestions ?? this.suggestions,
+    error: error ?? this.error,
+  );
 
   Map<String, String> toJson() => {'role': role, 'content': content};
+}
+
+/// Daftar judul sumber dari server — dipakai jalur aliran maupun JSON, supaya
+/// keduanya membersihkan isinya dengan cara yang sama.
+List<String> parseSources(Object? raw) => [
+  for (final s in (raw is List ? raw : const []))
+    if (s is String && s.trim().isNotEmpty) s.trim(),
+];
+
+/// Keterangan berlaku dokumen induk sebuah sumber.
+class SourceDetail {
+  final String? nomorDokumen;
+
+  /// Tanggal mulai berlaku, "YYYY-MM-DD". Sengaja tetap teks: ini tanggal
+  /// kalender, bukan titik waktu — zona waktu perangkat tidak boleh
+  /// menggesernya sehari.
+  final String? berlakuSejak;
+
+  const SourceDetail({this.nomorDokumen, this.berlakuSejak});
+
+  /// "No. 01/PP/HCS-HCM/I/2026 · berlaku sejak 1 Jan 2026", atau null bila
+  /// tidak ada keterangan apa pun (entri lama tanpa dokumen induk).
+  String? get label {
+    final nomor = nomorDokumen?.trim();
+    final sejak = berlakuSejak;
+    final parts = [
+      if (nomor != null && nomor.isNotEmpty) nomor,
+      if (sejak != null) 'berlaku sejak ${formatTanggalId(sejak)}',
+    ];
+    return parts.isEmpty ? null : parts.join(' · ');
+  }
+}
+
+/// Keterangan berlaku per judul sumber (`source_details` dari server).
+Map<String, SourceDetail> parseSourceDetails(Object? raw) => {
+  for (final d in (raw is List ? raw : const []))
+    if (d is Map &&
+        d['title'] is String &&
+        (d['title'] as String).trim().isNotEmpty)
+      (d['title'] as String).trim(): SourceDetail(
+        nomorDokumen: d['nomor_dokumen'] is String
+            ? d['nomor_dokumen'] as String
+            : null,
+        berlakuSejak: d['berlaku_sejak'] is String
+            ? d['berlaku_sejak'] as String
+            : null,
+      ),
+};
+
+const _bulan = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'Mei',
+  'Jun',
+  'Jul',
+  'Agu',
+  'Sep',
+  'Okt',
+  'Nov',
+  'Des',
+];
+
+/// "2026-01-01" → "1 Jan 2026". Teks yang bukan tanggal dikembalikan apa
+/// adanya, bukan dibuang.
+String formatTanggalId(String iso) {
+  final m = RegExp(r'^(\d{4})-(\d{2})-(\d{2})').firstMatch(iso.trim());
+  if (m == null) return iso;
+
+  final month = int.parse(m.group(2)!);
+  if (month < 1 || month > 12) return iso;
+
+  return '${int.parse(m.group(3)!)} ${_bulan[month - 1]} ${m.group(1)}';
 }
 
 /// Jawaban utuh (jalur tanpa aliran).
@@ -99,16 +229,45 @@ class ChatReply {
   final String text;
   final int? conversationId;
   final int? messageId;
-  const ChatReply(this.text, {this.conversationId, this.messageId});
+
+  /// Sumber yang dikutip — sama dengan peristiwa `sources` pada aliran.
+  final List<String> sources;
+
+  /// Keterangan berlaku tiap sumber, menurut judulnya.
+  final Map<String, SourceDetail> sourceDetails;
+
+  const ChatReply(
+    this.text, {
+    this.conversationId,
+    this.messageId,
+    this.sources = const [],
+    this.sourceDetails = const {},
+  });
 }
 
-/// Satu peristiwa dari aliran SSE: meta | delta | error | done.
+/// Satu peristiwa dari aliran SSE:
+/// meta | delta | sources | suggestions | error | done.
 class ChatChunk {
   final String type;
   final Map<String, dynamic> data;
   const ChatChunk(this.type, this.data);
 
   String get text => (data['text'] as String?) ?? '';
+
+  List<String> get sources => parseSources(data['sources']);
+
+  Map<String, SourceDetail> get sourceDetails =>
+      parseSourceDetails(data['source_details']);
+
+  List<ChatSuggestion> get suggestions => [
+    for (final raw in (data['suggestions'] as List? ?? const []))
+      ?ChatSuggestion.fromJson(raw),
+  ];
+
+  /// Pesan galat untuk pegawai. `reply` dibaca juga: server lama hanya
+  /// mengirim kunci itu.
+  String get errorMessage =>
+      (data['message'] as String?) ?? (data['reply'] as String?) ?? '';
 }
 
 /// Ringkasan percakapan untuk daftar riwayat.
@@ -121,27 +280,44 @@ class ConversationSummary {
 
 // ── Service: panggil backend Laravel ─────────────────────────────
 class ChatbotService {
-  Future<Map<String, String>> _headers() async {
+  /// Pembuat klien HTTP — bisa diganti klien tiruan saat pengujian. Di Web,
+  /// http.Client memakai Fetch API sehingga respons juga mengalir per potong.
+  final http.Client Function() _newClient;
+
+  ChatbotService({http.Client Function()? clientFactory})
+    : _newClient = clientFactory ?? http.Client.new;
+
+  /// Batas diam aliran: tanpa satu byte pun selama ini, koneksi dianggap
+  /// putus. Lebih longgar daripada batas tunggu server ke model (120 detik),
+  /// karena model bisa berpikir lama sebelum menulis kata pertama.
+  static const streamIdleTimeout = Duration(seconds: 150);
+
+  Future<Map<String, String>> _headers({
+    String accept = 'application/json',
+  }) async {
     final token = await EthozChatConfig.authToken();
     return {
       'Content-Type': 'application/json',
-      'Accept': 'application/json',
+      'Accept': accept,
       if (token != null) 'Authorization': 'Bearer $token',
     };
   }
 
   /// Jawaban yang mengalir. Generator ditutup otomatis saat langganan
   /// dibatalkan (tombol "Hentikan"), sehingga koneksi ikut ditutup.
+  ///
+  /// Aliran yang berakhir tanpa peristiwa `done` berarti koneksinya putus di
+  /// tengah jalan, dan dilaporkan sebagai galat — bukan jawaban yang selesai.
   Stream<ChatChunk> stream(
     List<ChatMessage> messages, {
     int? conversationId,
   }) async* {
-    final client = http.Client();
+    final client = _newClient();
 
     try {
       final request =
           http.Request('POST', Uri.parse(EthozChatConfig.streamEndpoint))
-            ..headers.addAll(await _headers())
+            ..headers.addAll(await _headers(accept: 'text/event-stream'))
             ..body = jsonEncode({
               'messages': messages.map((m) => m.toJson()).toList(),
               'conversation_id': ?conversationId,
@@ -176,25 +352,64 @@ class ChatbotService {
         );
       }
 
-      var event = '';
-      await for (final line
-          in res.stream
-              .transform(utf8.decoder)
-              .transform(const LineSplitter())) {
-        if (line.startsWith('event:')) {
-          event = line.substring(6).trim();
-        } else if (line.startsWith('data:')) {
-          final raw = line.substring(5).trim();
-          if (raw.isEmpty) continue;
-          try {
-            yield ChatChunk(event, jsonDecode(raw) as Map<String, dynamic>);
-          } catch (e) {
-            debugPrint('[EthozChat] potongan SSE tidak terbaca: $e');
+      // Byte didekode per potong (utf8.decoder aman untuk karakter yang
+      // terbelah antar paket), dipecah per baris, lalu dirakit menjadi
+      // peristiwa SSE: "event:" dan "data:" berlaku sampai baris kosong.
+      // Baris komentar (": keepalive" dari server) diabaikan.
+      var event = 'message';
+      final data = StringBuffer();
+      var sawDone = false;
+
+      final lines = res.stream
+          .timeout(streamIdleTimeout)
+          .transform(utf8.decoder)
+          .transform(const LineSplitter());
+
+      try {
+        await for (final line in lines) {
+          if (line.isEmpty) {
+            if (data.isNotEmpty) {
+              final chunk = _decode(event, data.toString());
+              if (chunk != null) {
+                if (chunk.type == 'done') sawDone = true;
+                yield chunk;
+              }
+            }
+            event = 'message';
+            data.clear();
+          } else if (line.startsWith(':')) {
+            continue;
+          } else if (line.startsWith('event:')) {
+            event = line.substring(6).trim();
+          } else if (line.startsWith('data:')) {
+            if (data.isNotEmpty) data.write('\n');
+            data.write(line.substring(5).trimLeft());
           }
         }
+      } on TimeoutException catch (e) {
+        throw ChatbotException(
+          'Koneksi ke asisten terputus sebelum jawaban selesai.',
+          'Aliran diam lebih dari ${streamIdleTimeout.inSeconds} detik: $e',
+        );
+      }
+
+      if (!sawDone) {
+        throw const ChatbotException(
+          'Koneksi ke asisten terputus sebelum jawaban selesai.',
+          'Aliran berakhir tanpa peristiwa done.',
+        );
       }
     } finally {
       client.close();
+    }
+  }
+
+  ChatChunk? _decode(String event, String raw) {
+    try {
+      return ChatChunk(event, jsonDecode(raw) as Map<String, dynamic>);
+    } catch (e) {
+      debugPrint('[EthozChat] potongan SSE tidak terbaca: $e');
+      return null;
     }
   }
 
@@ -204,10 +419,11 @@ class ChatbotService {
     List<ChatMessage> messages, {
     int? conversationId,
   }) async {
+    final client = _newClient();
     final http.Response res;
 
     try {
-      res = await http
+      res = await client
           .post(
             Uri.parse(EthozChatConfig.endpoint),
             headers: await _headers(),
@@ -222,6 +438,8 @@ class ChatbotService {
         'Tidak dapat terhubung ke server Ethoz. Pastikan backend berjalan.',
         'Gagal memanggil ${EthozChatConfig.endpoint}: $e',
       );
+    } finally {
+      client.close();
     }
 
     if (res.statusCode == 401) {
@@ -246,6 +464,8 @@ class ChatbotService {
           : 'Maaf, saya belum bisa memproses itu.',
       conversationId: data['conversation_id'] as int?,
       messageId: data['message_id'] as int?,
+      sources: parseSources(data['sources']),
+      sourceDetails: parseSourceDetails(data['source_details']),
     );
   }
 
@@ -365,6 +585,10 @@ class Ez {
   static const shadowNavy = Color(0x330A2A55); // navy 20% — bayangan header
   static const shadowNavySoft = Color(0x0F0A2A55); // navy 6% — bayangan gelembung
   static const shadowGold = Color(0x59E9B41C); // goldDeep 35% — tombol kirim
+
+  // Galat — hanya untuk catatan jawaban yang terputus. Kontras ±6.5:1 di
+  // atas putih, aman untuk teks kecil.
+  static const danger = Color(0xFFB42318);
 }
 
 // ── Radius Ethoz ─────────────────────────────────────────────────
@@ -488,11 +712,15 @@ class _EthozChatbotScreenState extends State<EthozChatbotScreen> {
   bool get _isEmpty => _messages.isEmpty;
 
   // ── Kirim & alirkan ────────────────────────────────────────────
+  /// Kirim pertanyaan — dari kolom ketik, saran di layar pembuka, atau chip
+  /// pertanyaan lanjutan. Chip yang masih tampil dibersihkan: chip hanya
+  /// berlaku untuk jawaban terakhir.
   Future<void> _send([String? preset]) async {
     final text = (preset ?? _controller.text).trim();
     if (text.isEmpty || _busy) return;
 
     setState(() {
+      _clearSuggestions();
       _messages.add(ChatMessage('user', text));
       _controller.clear();
       _busy = true;
@@ -501,6 +729,14 @@ class _EthozChatbotScreenState extends State<EthozChatbotScreen> {
     _scrollToEnd();
 
     await _run(_history());
+  }
+
+  void _clearSuggestions() {
+    for (var i = 0; i < _messages.length; i++) {
+      if (_messages[i].suggestions.isNotEmpty) {
+        _messages[i] = _messages[i].copyWith(suggestions: const []);
+      }
+    }
   }
 
   /// Ulangi jawaban terakhir: buang jawaban lama lalu alirkan ulang.
@@ -548,6 +784,12 @@ class _EthozChatbotScreenState extends State<EthozChatbotScreen> {
       _scrollToEnd();
     }
 
+    /// Perbarui gelembung jawaban yang sedang dibangun, bila sudah ada.
+    void updateAnswer(ChatMessage Function(ChatMessage m) change) {
+      if (index < 0) return;
+      setState(() => _messages[index] = change(_messages[index]));
+    }
+
     _sub = _service
         .stream(history, conversationId: _conversationId)
         .listen(
@@ -558,9 +800,7 @@ class _EthozChatbotScreenState extends State<EthozChatbotScreen> {
                     (chunk.data['conversation_id'] as int?) ?? _conversationId;
                 final id = chunk.data['message_id'] as int?;
                 if (id != null && index >= 0) {
-                  setState(
-                    () => _messages[index] = _messages[index].copyWith(id: id),
-                  );
+                  updateAnswer((m) => m.copyWith(id: id));
                 } else if (id != null) {
                   // Simpan untuk dipasang saat gelembung dibuat.
                   _pendingMessageId = id;
@@ -570,30 +810,52 @@ class _EthozChatbotScreenState extends State<EthozChatbotScreen> {
                 if (_pendingMessageId != null &&
                     index >= 0 &&
                     _messages[index].id == null) {
-                  setState(
-                    () => _messages[index] = _messages[index].copyWith(
-                      id: _pendingMessageId,
-                    ),
-                  );
+                  updateAnswer((m) => m.copyWith(id: _pendingMessageId));
                   _pendingMessageId = null;
                 }
+              case 'sources':
+                updateAnswer(
+                  (m) => m.copyWith(
+                    sources: chunk.sources,
+                    sourceDetails: chunk.sourceDetails,
+                  ),
+                );
+              case 'suggestions':
+                updateAnswer((m) => m.copyWith(suggestions: chunk.suggestions));
               case 'error':
-                final reply = (chunk.data['reply'] as String?) ?? '';
-                if (index < 0 && reply.isNotEmpty) appendText(reply);
+                final message = chunk.errorMessage.isNotEmpty
+                    ? chunk.errorMessage
+                    : 'Jawaban terputus sebelum selesai.';
+                if (index < 0) {
+                  // Belum ada teks: pesan server itulah jawabannya.
+                  appendText(message);
+                } else {
+                  // Teks sebagian sudah tampil: biarkan, beri catatan.
+                  updateAnswer((m) => m.copyWith(error: message));
+                }
               case 'done':
                 final id = chunk.data['message_id'] as int?;
                 if (id != null && index >= 0 && _messages[index].id == null) {
-                  setState(
-                    () => _messages[index] = _messages[index].copyWith(id: id),
-                  );
+                  updateAnswer((m) => m.copyWith(id: id));
                 }
             }
           },
           onError: (Object e) async {
             debugPrint('[EthozChat] aliran gagal: $e');
-            // Belum ada teks sama sekali → coba jalur biasa (SSE bisa diblokir proxy).
             if (index < 0) {
+              // Belum ada teks sama sekali → coba jalur biasa (SSE bisa
+              // diblokir proxy, atau endpoint aliran tidak terjangkau).
               await _fallback(history, e);
+            } else if (mounted) {
+              // Koneksi putus di tengah jawaban: teks yang sudah tampil
+              // tetap ada, ditambah catatan dan tombol ulangi.
+              updateAnswer(
+                (m) => m.copyWith(
+                  error: e is ChatbotException
+                      ? e.userMessage
+                      : 'Koneksi terputus sebelum jawaban selesai.',
+                ),
+              );
             }
             if (!completer.isCompleted) completer.complete();
           },
@@ -626,7 +888,16 @@ class _EthozChatbotScreenState extends State<EthozChatbotScreen> {
       setState(() {
         _conversationId = reply.conversationId ?? _conversationId;
         _messages.add(
-          ChatMessage('assistant', reply.text, id: reply.messageId),
+          ChatMessage(
+            'assistant',
+            reply.text,
+            id: reply.messageId,
+            // Jalur cadangan dulu tidak menampilkan sumber sama sekali —
+            // padahal pegawai di balik proxy yang memblokir aliran sama
+            // butuhnya memeriksa jawaban.
+            sources: reply.sources,
+            sourceDetails: reply.sourceDetails,
+          ),
         );
       });
     } catch (e) {
@@ -906,6 +1177,8 @@ class _EthozChatbotScreenState extends State<EthozChatbotScreen> {
   Widget _bubble(ChatMessage m, {required bool isLast}) {
     final bot = m.isBot;
     final streaming = bot && isLast && _busy && _receiving;
+    final finished = bot && !streaming;
+    final chips = finished && isLast && !_busy && m.suggestions.isNotEmpty;
 
     return Align(
       alignment: bot ? Alignment.centerLeft : Alignment.centerRight,
@@ -954,9 +1227,89 @@ class _EthozChatbotScreenState extends State<EthozChatbotScreen> {
                       ),
                     ),
             ),
-            if (bot && !streaming) _actions(m, isLast: isLast),
+            if (finished && m.error != null) _errorNote(m.error!),
+            if (finished && m.sources.isNotEmpty)
+              ChatSourceList(sources: m.sources, details: m.sourceDetails),
+            if (finished) _actions(m, isLast: isLast, beforeChips: chips),
+            if (chips) _followUps(m.suggestions),
           ],
         ),
+      ),
+    );
+  }
+
+  /// Catatan di bawah jawaban yang terputus — teks yang sudah tampil tetap
+  /// ada, tombol "Coba jawab ulang" tetap tersedia di baris tindakan.
+  Widget _errorNote(String message) {
+    return Padding(
+      padding: const EdgeInsets.only(left: 4, top: 2, bottom: 2),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(Icons.error_outline_rounded, size: 14, color: Ez.danger),
+          const SizedBox(width: 5),
+          Flexible(
+            child: Text(
+              message,
+              style: const TextStyle(fontSize: 12, color: Ez.danger),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Chip pertanyaan lanjutan. Label singkat ditampilkan; pertanyaan
+  /// utuhnya (terlihat saat ditekan lama) yang dikirim.
+  Widget _followUps(List<ChatSuggestion> suggestions) {
+    return Padding(
+      padding: const EdgeInsets.only(left: 2, bottom: 14),
+      child: Wrap(
+        spacing: 7,
+        runSpacing: 7,
+        children: [
+          for (final s in suggestions)
+            Tooltip(
+              message: s.question,
+              child: Material(
+                color: Colors.white,
+                shape: const StadiumBorder(side: BorderSide(color: Ez.line)),
+                child: InkWell(
+                  customBorder: const StadiumBorder(),
+                  onTap: () => _send(s.question),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 7,
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Flexible(
+                          child: Text(
+                            s.label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              color: Ez.blue,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        const Icon(
+                          Icons.arrow_outward_rounded,
+                          size: 13,
+                          color: Ez.accent,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }
@@ -1018,11 +1371,15 @@ class _EthozChatbotScreenState extends State<EthozChatbotScreen> {
   }
 
   /// Tindakan pada jawaban: salin, ulangi, dan penilaian.
-  Widget _actions(ChatMessage m, {required bool isLast}) {
+  Widget _actions(
+    ChatMessage m, {
+    required bool isLast,
+    bool beforeChips = false,
+  }) {
     final rated = m.id == null ? null : _ratings[m.id];
 
     return Padding(
-      padding: const EdgeInsets.only(left: 2, bottom: 14),
+      padding: EdgeInsets.only(left: 2, bottom: beforeChips ? 4 : 14),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -1397,6 +1754,199 @@ class _TypingDotsState extends State<_TypingDots>
           }),
         );
       },
+    );
+  }
+}
+
+// ── Sumber jawaban ───────────────────────────────────────────────────
+
+final _jobdescPrefix = RegExp(
+  r'^JOB\s+DESCRIPTION\s*[—–-]\s*',
+  caseSensitive: false,
+);
+
+/// Judul sumber yang dipersingkat untuk tampilan.
+///
+/// Ratusan judul job description diawali "JOB DESCRIPTION — " yang sama —
+/// awalan itu tidak membedakan apa pun dan menghabiskan setengah baris.
+/// Judul lengkapnya tetap tersedia lewat ketuk dan tekan lama.
+String shortSourceTitle(String title) {
+  final full = title.trim();
+  final match = _jobdescPrefix.firstMatch(full);
+  if (match == null) return full;
+
+  final rest = full.substring(match.end).trim();
+  return rest.isEmpty ? full : rest;
+}
+
+/// Sumber ini job description? Hanya dipakai memilih ikonnya — keterangan
+/// jenisnya hilang bersama awalan yang dibuang [shortSourceTitle].
+bool isJobdescSource(String title) => _jobdescPrefix.hasMatch(title.trim());
+
+/// Dokumen yang dikutip jawaban: satu baris per sumber.
+///
+/// Dulu seluruh sumber digabung menjadi satu baris yang terpotong elipsis,
+/// sehingga sumber yang benar-benar dikutip bisa tersembunyi di baliknya.
+/// Kini tiap sumber punya barisnya sendiri dan judulnya boleh membungkus —
+/// tidak ada sumber yang hilang di balik "…".
+///
+/// Tiga pertama langsung tampil; sisanya di balik "+N lainnya". Daftar
+/// kosong tidak merender apa pun — tidak ada label "Sumber" tanpa isi.
+class ChatSourceList extends StatefulWidget {
+  const ChatSourceList({
+    super.key,
+    required this.sources,
+    this.details = const {},
+  });
+
+  /// Urut dari yang paling diandalkan jawaban (urutan dari server).
+  final List<String> sources;
+
+  /// Nomor dokumen dan tanggal berlaku per judul — baris kedua tiap sumber,
+  /// supaya pegawai tahu versi aturan mana yang dikutip.
+  final Map<String, SourceDetail> details;
+
+  /// Jumlah sumber yang langsung tampil.
+  static const visible = 3;
+
+  @override
+  State<ChatSourceList> createState() => _ChatSourceListState();
+}
+
+class _ChatSourceListState extends State<ChatSourceList> {
+  bool _showAll = false;
+
+  /// Baris yang sedang menampilkan judul lengkapnya (diketuk).
+  final Set<int> _expanded = {};
+
+  @override
+  void didUpdateWidget(covariant ChatSourceList oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // Elemen ini bisa dipakai ulang untuk jawaban lain (mis. setelah
+    // "jawab ulang") — keadaan buka-tutup milik jawaban lama tidak ikut.
+    if (!listEquals(oldWidget.sources, widget.sources)) {
+      _showAll = false;
+      _expanded.clear();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final sources = widget.sources;
+    if (sources.isEmpty) return const SizedBox.shrink();
+
+    final hidden = sources.length - ChatSourceList.visible;
+    final shown = (_showAll || hidden <= 0)
+        ? sources
+        : sources.sublist(0, ChatSourceList.visible);
+
+    return Padding(
+      padding: const EdgeInsets.only(left: 4, top: 3, bottom: 2),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Text(
+            'Sumber',
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+              letterSpacing: 0.2,
+              color: Ez.muted,
+            ),
+          ),
+          const SizedBox(height: 2),
+          for (var i = 0; i < shown.length; i++) _source(i, shown[i]),
+          if (hidden > 0) _moreToggle(hidden),
+        ],
+      ),
+    );
+  }
+
+  /// Satu sumber. Ketuk = tampilkan/sembunyikan judul lengkap; tekan lama
+  /// (dan sorot, di web) = tooltip judul lengkap.
+  Widget _source(int index, String title) {
+    final short = shortSourceTitle(title);
+    final expandable = short != title;
+    final expanded = _expanded.contains(index);
+    final validity = widget.details[title]?.label;
+
+    return Tooltip(
+      message: title,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(EzRadius.quote),
+        onTap: expandable
+            ? () => setState(() {
+                if (!_expanded.remove(index)) _expanded.add(index);
+              })
+            : null,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 2),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(top: 1),
+                child: Icon(
+                  isJobdescSource(title)
+                      ? Icons.badge_outlined
+                      : Icons.description_outlined,
+                  size: 13,
+                  color: Ez.muted,
+                ),
+              ),
+              const SizedBox(width: 5),
+              // Tanpa maxLines/elipsis: judul panjang membungkus utuh,
+              // tidak terpotong di tengah kata.
+              Flexible(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      expanded ? title : short,
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        height: 1.35,
+                        color: Ez.muted,
+                      ),
+                    ),
+                    if (validity != null)
+                      Text(
+                        validity,
+                        style: const TextStyle(
+                          fontSize: 10.5,
+                          height: 1.35,
+                          color: Ez.muted,
+                          fontStyle: FontStyle.italic,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _moreToggle(int hidden) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(EzRadius.quote),
+      onTap: () => setState(() => _showAll = !_showAll),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 3),
+        child: Text(
+          _showAll ? 'Tampilkan lebih sedikit' : '+$hidden lainnya',
+          style: const TextStyle(
+            fontSize: 11.5,
+            fontWeight: FontWeight.w600,
+            color: Ez.blue,
+          ),
+        ),
+      ),
     );
   }
 }

@@ -63,6 +63,27 @@ class MockChatbotService extends ChatbotService {
       yield ChatChunk('delta', {'text': '$kata '});
     }
 
+    // Sumber dan chip lanjutan datang setelah teks selesai, seperti server.
+    if (last.contains('cuti')) {
+      yield ChatChunk('sources', {
+        'sources': ['PEDOMAN PELAKSANAAN - Cuti Pegawai 2022'],
+      });
+      yield ChatChunk('suggestions', {
+        'suggestions': [
+          {
+            'label': 'Cuti Besar',
+            'question':
+                'Apa isi bagian Cuti Besar dalam Pedoman Pelaksanaan Cuti Pegawai?',
+          },
+          {
+            'label': 'Cuti Sakit',
+            'question':
+                'Apa isi bagian Cuti Sakit dalam Pedoman Pelaksanaan Cuti Pegawai?',
+          },
+        ],
+      });
+    }
+
     yield ChatChunk('done', {'message_id': id});
   }
 

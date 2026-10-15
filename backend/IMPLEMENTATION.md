@@ -26,6 +26,7 @@ Admin mengelola isi lewat halaman admin → tersimpan di database → otomatis d
 ```env
 ANTHROPIC_API_KEY=sk-ant-xxxxxxxx
 ANTHROPIC_MODEL=claude-sonnet-5
+ANTHROPIC_REWRITE_MODEL=claude-haiku-5-5
 ```
 
 `config/services.php`
@@ -33,9 +34,12 @@ ANTHROPIC_MODEL=claude-sonnet-5
 'anthropic' => [
     'key'   => env('ANTHROPIC_API_KEY'),
     'model' => env('ANTHROPIC_MODEL', 'claude-sonnet-5'),
+    'rewrite_model' => env('ANTHROPIC_REWRITE_MODEL', 'claude-haiku-5-5'),
 ],
 ```
 > Untuk menekan biaya, `claude-haiku-4-5-20251001` jauh lebih murah dan tetap memadai untuk Q&A helpdesk.
+
+> `ANTHROPIC_REWRITE_MODEL` hanya dipakai untuk menulis ulang pertanyaan lanjutan ("ya boleh", "kalau wewenangnya?") menjadi kueri pencarian dokumen — bukan untuk menjawab. Pertanyaan yang berdiri sendiri tidak memanggilnya sama sekali. Pengaturannya di `config/chatbot.php` bagian `followup`; lihat `App\Services\FollowUpResolver`.
 
 ---
 
@@ -383,6 +387,35 @@ const { reply } = await res.json();
 ```
 
 Untuk aplikasi mobile, gunakan **Laravel Sanctum**: token yang sama untuk login Ethoz dipakai sebagai `Authorization: Bearer <token>`, dan route dipindah ke `auth:sanctum`.
+
+### 8a. Jawaban mengalir (SSE)
+
+`POST /api/chatbot/stream` — badan permintaan sama dengan `/chatbot/send`, middleware sama (`auth:sanctum`, `throttle:30,1`). `/chatbot/send` tetap ada dan bentuk JSON-nya tidak berubah, untuk klien yang tidak bisa mengalirkan.
+
+| Peristiwa | Data | Kapan |
+|---|---|---|
+| `meta` | `{conversation_id, message_id, sources}` | paling awal |
+| `delta` | `{text}` | berulang, hanya teks jawaban |
+| `sources` | `{sources: [judul …]}` | setelah teks selesai |
+| `suggestions` | `{suggestions: [{label, question} …]}` | setelah teks selesai |
+| `error` | `{message, reply}` | bila gagal; menggantikan `sources`/`suggestions` |
+| `done` | `{message_id, latency_ms}` | selalu terakhir |
+
+- `meta`, `error.reply`, dan isi `done` dipertahankan untuk aplikasi versi lama yang sudah terpasang.
+- `question` pada chip selalu pertanyaan utuh ("Apa wewenang Staff Driver?") — kirim apa adanya sebagai pesan pengguna.
+- Komentar SSE (`: keepalive`) dikirim saat model lama berpikir; abaikan.
+- Aliran tanpa `done` berarti koneksi putus di tengah jalan.
+
+**Memeriksa aliran tidak tertahan buffer** (lokal atau Railway) — setiap baris harus tiba bertahap, bukan sekaligus di akhir:
+
+```bash
+curl -sN -X POST https://<host>/api/chatbot/stream \
+  -H "Authorization: Bearer <token>" -H "Content-Type: application/json" \
+  -d '{"messages":[{"role":"user","content":"Apa wewenang Staff Driver?"}]}' \
+| while IFS= read -r l; do printf '%s %s\n' "$(date +%T.%N | cut -c1-12)" "$l"; done
+```
+
+**Memeriksa bentuk jawaban** dengan model sungguhan (memakai kredit API): tanyakan "kapan e-slip terbit?" (harus 1–3 kalimat, tanpa judul bagian, tanpa basa-basi penutup) dan "apa job description Staff Driver?" (judul bagian tebal, Ringkasan Pekerjaan lebih dulu, bagian yang tidak ada disebut sekali di satu kalimat penutup).
 
 ---
 

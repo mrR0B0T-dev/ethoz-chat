@@ -56,6 +56,10 @@
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6.5c0-1.4 3.6-2.5 8-2.5s8 1.1 8 2.5v11c0 1.4-3.6 2.5-8 2.5s-8-1.1-8-2.5z"/><path d="M4 12c0 1.4 3.6 2.5 8 2.5s8-1.1 8-2.5"/></svg>
                     <span>Basis Pengetahuan</span>
                 </a>
+                <a href="#sec-docs">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M8 3v4M16 3v4M4 10h16"/></svg>
+                    <span>Dokumen &amp; Masa Berlaku</span>
+                </a>
 
                 <div class="side-h">Pengaturan</div>
                 <a href="#sec-identitas">
@@ -132,6 +136,40 @@
                     </select>
                 </div>
 
+                {{-- Masa berlaku untuk berkas yang diunggah berikutnya. Semuanya
+                     opsional dan bisa diisi kemudian di kartu "Dokumen & Masa
+                     Berlaku"; dikosongkan lagi setelah dipakai, supaya tidak
+                     terbawa ke berkas lain. --}}
+                <details class="upload-meta" id="uploadMeta">
+                    <summary>Detail dokumen (opsional) — nomor, versi, masa berlaku</summary>
+                    <div class="meta-grid">
+                        <div>
+                            <label class="lbl" for="um_nomor">Nomor dokumen</label>
+                            <input class="in" id="um_nomor" placeholder="mis. No. 02/PP/HCS-HCM/I/2024">
+                        </div>
+                        <div>
+                            <label class="lbl" for="um_versi">Versi</label>
+                            <input class="in" id="um_versi" placeholder="mis. 2026">
+                        </div>
+                        <div>
+                            <label class="lbl" for="um_sejak">Berlaku sejak</label>
+                            <input class="in" type="date" id="um_sejak">
+                        </div>
+                        <div>
+                            <label class="lbl" for="um_sampai">Berlaku sampai</label>
+                            <input class="in" type="date" id="um_sampai">
+                        </div>
+                        <div class="span2">
+                            <label class="lbl" for="um_status">Status</label>
+                            <select class="in" id="um_status">
+                                <option value="aktif">Aktif — langsung dipakai bot</option>
+                                <option value="draf">Draf — belum dipakai bot</option>
+                            </select>
+                        </div>
+                    </div>
+                    <p class="muted small meta-hint">Dipakai untuk satu berkas yang diunggah berikutnya, lalu dikosongkan.</p>
+                </details>
+
                 <div id="queueWarning" class="queue-warning" role="alert" hidden></div>
 
                 {{-- Saringan kategori; diisi renderFilters() dengan jumlah per kategori. --}}
@@ -167,6 +205,13 @@
             </div>
 
             <div class="col">
+            <section class="card card--docs" id="sec-docs">
+                <h2>Dokumen &amp; Masa Berlaku</h2>
+                <p class="desc">Setiap berkas unggahan adalah satu dokumen dengan masa berlakunya sendiri. Dokumen
+                    yang kedaluwarsa, digantikan, belum berlaku, atau masih draf <b>tidak dipakai bot</b> — entrinya
+                    tetap tersimpan untuk pertanyaan historis dan audit.</p>
+                <div id="docList"></div>
+            </section>
             <section class="card card--identitas" id="sec-identitas">
                 <h2>Identitas &amp; Peran Bot</h2>
                 <p class="desc">Nama, perusahaan, dan peran asisten.</p>
@@ -278,7 +323,10 @@
                     let msg = res.status;
                     try {
                         const j = await res.json();
-                        msg = j.message || JSON.stringify(j.errors || j);
+                        // Pesan galat validasi pertama, bukan ringkasan bawaan
+                        // Laravel ("… (and 1 more error)") yang berbahasa Inggris.
+                        const first = j.errors ? Object.values(j.errors)[0]?.[0] : null;
+                        msg = first || j.message || JSON.stringify(j.errors || j);
                     } catch (e) {}
                     throw new Error(msg);
                 }
@@ -514,11 +562,56 @@
                 }
             }
 
-            async function uploadDoc(file) {
+            // ---- Masa berlaku untuk unggahan berikutnya ----
+            const UPLOAD_META = {
+                nomor_dokumen: 'um_nomor',
+                versi: 'um_versi',
+                berlaku_sejak: 'um_sejak',
+                berlaku_sampai: 'um_sampai',
+                status: 'um_status'
+            };
+
+            function readUploadMeta() {
+                const meta = {};
+                Object.entries(UPLOAD_META).forEach(([k, id]) => meta[k] = document.getElementById(id).value.trim());
+                return meta;
+            }
+
+            /* Terisi = ada bidang selain status bawaan "aktif". */
+            const hasUploadMeta = m => Object.entries(m).some(([k, v]) => v && !(k === 'status' && v === 'aktif'));
+
+            function clearUploadMeta() {
+                Object.entries(UPLOAD_META).forEach(([k, id]) =>
+                    document.getElementById(id).value = k === 'status' ? 'aktif' : '');
+                document.getElementById('uploadMeta').open = false;
+            }
+
+            /* Detail dokumen milik SATU berkas: dua berkas berbeda tidak mungkin
+               bernomor dan bermasa berlaku sama. Unggahan banyak berkas dengan
+               detail terisi ditolak, alih-alih detailnya diam-diam disalin ke
+               semuanya. Detail dikosongkan setelah unggahan berhasil saja —
+               bila gagal (mis. tanggal keliru), admin tidak perlu mengetik ulang. */
+            function uploadFiles(files) {
+                const list = [...files];
+                if (!list.length) return;
+                const meta = readUploadMeta();
+                if (list.length > 1 && hasUploadMeta(meta)) {
+                    toast('Detail dokumen hanya untuk satu berkas — unggah berkasnya satu per satu.', false);
+                    return;
+                }
+                list.forEach(f => uploadDoc(f, meta).then(ok => {
+                    if (ok && hasUploadMeta(meta)) clearUploadMeta();
+                }));
+            }
+
+            async function uploadDoc(file, meta = {}) {
                 const fd = new FormData();
                 fd.append('file', file);
                 const category = document.getElementById('uploadCategory').value;
                 if (category) fd.append('category', category);
+                Object.entries(meta).forEach(([k, v]) => {
+                    if (v) fd.append(k, v);
+                });
                 toast('Mengunggah ' + file.name + '…');
                 try {
                     const res = await fetch(`${base}/documents`, {
@@ -533,17 +626,197 @@
                         let m = res.status;
                         try {
                             const j = await res.json();
-                            m = j.message || m;
+                            m = (j.errors ? Object.values(j.errors)[0]?.[0] : null) || j.message || m;
                         } catch (e) {}
                         throw new Error(m);
                     }
                     await loadKnowledge();
+                    loadDocuments();
                     // Ekstraksi (dan OCR) berjalan di antrean — hasilnya menyusul.
                     toast(`${file.name} diantrekan · teksnya diambil di latar belakang`);
                     watchStatuses();
+                    return true;
                 } catch (err) {
                     toast('Gagal unggah: ' + shorten(err.message), false);
+                    return false;
                 }
+            }
+
+            // ---- Dokumen & masa berlaku ----
+            // Satu berkas unggahan = satu dokumen. Yang tidak berlaku (kedaluwarsa,
+            // digantikan, belum mulai, draf) tidak dipakai bot; entrinya tetap ada.
+            let DOCS = [];
+            const DOC_STATE = {
+                aktif: {
+                    label: 'Aktif',
+                    cls: 'doc-aktif'
+                },
+                segera_berakhir: {
+                    label: 'Segera berakhir',
+                    cls: 'doc-soon'
+                },
+                belum_berlaku: {
+                    label: 'Belum berlaku',
+                    cls: 'doc-future'
+                },
+                kedaluwarsa: {
+                    label: 'Kedaluwarsa',
+                    cls: 'doc-exp'
+                },
+                draf: {
+                    label: 'Draf',
+                    cls: 'doc-draf'
+                },
+            };
+            const DOC_STATUS_LABEL = {
+                aktif: 'Aktif',
+                draf: 'Draf',
+                kedaluwarsa: 'Kedaluwarsa'
+            };
+            const BULAN = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+
+            /* "2026-01-01" → "1 Jan 2026". Dibaca sebagai teks, bukan Date(),
+               supaya zona waktu peramban tidak menggeser harinya. */
+            function tgl(s) {
+                if (!s) return '';
+                const [y, m, d] = s.split('-').map(Number);
+                return `${d} ${BULAN[m - 1]} ${y}`;
+            }
+
+            function docPeriod(d) {
+                if (d.berlaku_sejak && d.berlaku_sampai) return `Berlaku ${tgl(d.berlaku_sejak)} – ${tgl(d.berlaku_sampai)}`;
+                if (d.berlaku_sejak) return `Berlaku sejak ${tgl(d.berlaku_sejak)}`;
+                if (d.berlaku_sampai) return `Berlaku sampai ${tgl(d.berlaku_sampai)}`;
+                return 'Masa berlaku belum diisi';
+            }
+
+            async function loadDocuments() {
+                try {
+                    DOCS = (await api(`${base}/documents`, {
+                        headers: ACCEPT
+                    })).documents;
+                    renderDocs();
+                } catch (e) {
+                    toast('Gagal memuat dokumen: ' + shorten(e.message), false);
+                }
+            }
+
+            function renderDocs() {
+                const el = document.getElementById('docList');
+                if (!DOCS.length) {
+                    el.innerHTML =
+                        '<div class="empty">Belum ada dokumen. Setiap berkas yang diunggah di Basis Pengetahuan menjadi satu dokumen di sini.</div>';
+                    return;
+                }
+                el.innerHTML = DOCS.map(d => {
+                    const st = DOC_STATE[d.state] ?? DOC_STATE.aktif;
+                    const meta = [d.nomor_dokumen, d.versi ? `Versi ${d.versi}` : '', docPeriod(d), `${d.entries} entri`]
+                        .filter(Boolean).map(escHtml).join(' · ');
+                    return `
+            <div class="doc" data-id="${d.id}">
+              <div class="doc-head">
+                <span class="badge ${st.cls}">${st.label}</span>
+                <span class="doc-name">${escHtml(d.nama)}</span>
+              </div>
+              <div class="muted small doc-meta">${meta}</div>
+              ${docReplacementNote(d)}
+              <div class="row doc-actions">
+                <button class="btn sm outline doc-edit">Ubah</button>
+                ${d.status !== 'kedaluwarsa' ? '<button class="btn sm outline doc-supersede">Tandai digantikan…</button>' : ''}
+              </div>
+              <div class="doc-panel" hidden></div>
+            </div>`;
+                }).join('');
+            }
+
+            /* Penggantian yang dijadwalkan (pengganti baru berlaku kelak) belum
+               membuat dokumen ini kedaluwarsa — bot masih memakainya sampai
+               tanggal berlakunya habis. */
+            function docReplacementNote(d) {
+                if (!d.digantikan_oleh) return '';
+                const name = `<b>${escHtml(d.digantikan_oleh.nama)}</b>`;
+                return d.status === 'kedaluwarsa' ?
+                    `<div class="small doc-note">Digantikan oleh ${name}</div>` :
+                    `<div class="small doc-note">Akan digantikan oleh ${name} — masih dipakai bot${d.berlaku_sampai ? ' sampai ' + tgl(d.berlaku_sampai) : ''}</div>`;
+            }
+
+            function docEditForm(d) {
+                return `
+              <div class="meta-grid">
+                <div class="span2"><label class="lbl">Nama dokumen</label>
+                  <input class="in de-nama" value="${escAttr(d.nama)}"></div>
+                <div><label class="lbl">Nomor dokumen</label>
+                  <input class="in de-nomor" value="${escAttr(d.nomor_dokumen ?? '')}"></div>
+                <div><label class="lbl">Versi</label>
+                  <input class="in de-versi" value="${escAttr(d.versi ?? '')}"></div>
+                <div><label class="lbl">Berlaku sejak</label>
+                  <input type="date" class="in de-sejak" value="${escAttr(d.berlaku_sejak ?? '')}"></div>
+                <div><label class="lbl">Berlaku sampai</label>
+                  <input type="date" class="in de-sampai" value="${escAttr(d.berlaku_sampai ?? '')}"></div>
+                <div class="span2"><label class="lbl">Status</label>
+                  <select class="in de-status">${Object.entries(DOC_STATUS_LABEL).map(([v, l]) =>
+                      `<option value="${v}" ${v === d.status ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+              </div>
+              <div class="row end"><button class="btn sm outline doc-cancel">Batal</button><button class="btn sm doc-save">Simpan</button></div>`;
+            }
+
+            function docSupersedeForm(d) {
+                // Pengganti harus bisa dipakai bot, sekarang atau kelak.
+                const options = DOCS.filter(x => x.id !== d.id && !['kedaluwarsa', 'draf'].includes(x.state));
+                if (!options.length) {
+                    return `<div class="small muted">Belum ada dokumen lain yang masih berlaku untuk dijadikan pengganti — unggah revisinya lebih dulu.</div>
+              <div class="row end"><button class="btn sm outline doc-cancel">Tutup</button></div>`;
+                }
+                return `
+              <label class="lbl">Digantikan oleh</label>
+              <select class="in ds-replacement">${options.map(x =>
+                  `<option value="${x.id}">${escHtml(x.nama)}${x.berlaku_sejak ? ' — berlaku sejak ' + tgl(x.berlaku_sejak) : ''}</option>`).join('')}</select>
+              <p class="small muted doc-warn">Dokumen ini <b>tidak dipakai bot lagi</b> begitu penggantinya berlaku — seketika bila pengganti sudah berlaku, atau sehari sebelum tanggal mulainya bila belum. Entrinya tetap tersimpan untuk pertanyaan historis dan audit.</p>
+              <div class="row end"><button class="btn sm outline doc-cancel">Batal</button><button class="btn sm doc-confirm">Tandai digantikan</button></div>`;
+            }
+
+            async function docSave(d, panel, btn) {
+                const v = sel => panel.querySelector(sel).value.trim();
+                const payload = {
+                    nama: v('.de-nama'),
+                    nomor_dokumen: v('.de-nomor'),
+                    versi: v('.de-versi'),
+                    berlaku_sejak: v('.de-sejak'),
+                    berlaku_sampai: v('.de-sampai'),
+                    status: v('.de-status'),
+                };
+                await busy(btn, 'Menyimpan…', async () => {
+                    try {
+                        await api(`${base}/documents/${d.id}`, {
+                            method: 'PUT',
+                            headers: J,
+                            body: JSON.stringify(payload)
+                        });
+                        await loadDocuments();
+                        toast('Dokumen tersimpan');
+                    } catch (err) {
+                        toast('Gagal menyimpan: ' + shorten(err.message), false);
+                    }
+                });
+            }
+
+            async function docSupersede(d, panel, btn) {
+                const replacement = +panel.querySelector('.ds-replacement').value;
+                await busy(btn, 'Memproses…', async () => {
+                    try {
+                        await api(`${base}/documents/${d.id}/supersede`, {
+                            method: 'POST',
+                            headers: J,
+                            body: JSON.stringify({
+                                replacement_id: replacement
+                            })
+                        });
+                        await loadDocuments();
+                        toast(`${d.nama} ditandai digantikan`);
+                    } catch (err) {
+                        toast('Gagal: ' + shorten(err.message), false);
+                    }
+                });
             }
 
             // ---- Pemantauan status ekstraksi ----
@@ -611,6 +884,7 @@
 
                 if (settled.length) {
                     await loadKnowledge();
+                    loadDocuments();
                     settled.forEach(r => {
                         const name = r.file_name || r.title;
                         if (r.status === 'failed') toast(`${name}: ${shorten(r.status_message || 'ekstraksi gagal')}`, false);
@@ -651,6 +925,27 @@
                     e.preventDefault();
                     document.getElementById('saveSettings').click();
                 }
+            });
+            document.getElementById('docList').addEventListener('click', async e => {
+                const card = e.target.closest('.doc');
+                if (!card) return;
+                const d = DOCS.find(x => x.id === +card.dataset.id);
+                if (!d) return;
+                const panel = card.querySelector('.doc-panel');
+                if (e.target.classList.contains('doc-edit')) {
+                    panel.innerHTML = docEditForm(d);
+                    panel.hidden = false;
+                }
+                if (e.target.classList.contains('doc-supersede')) {
+                    panel.innerHTML = docSupersedeForm(d);
+                    panel.hidden = false;
+                }
+                if (e.target.classList.contains('doc-cancel')) {
+                    panel.hidden = true;
+                    panel.innerHTML = '';
+                }
+                if (e.target.classList.contains('doc-save')) await docSave(d, panel, e.target);
+                if (e.target.classList.contains('doc-confirm')) await docSupersede(d, panel, e.target);
             });
             document.getElementById('kbFilters').addEventListener('click', e => {
                 const chip = e.target.closest('.chip');
@@ -699,10 +994,10 @@
             dropzone.addEventListener('drop', e => {
                 e.preventDefault();
                 dropzone.classList.remove('over');
-                [...e.dataTransfer.files].forEach(uploadDoc);
+                uploadFiles(e.dataTransfer.files);
             });
             fileInput.addEventListener('change', e => {
-                [...e.target.files].forEach(uploadDoc);
+                uploadFiles(e.target.files);
                 e.target.value = '';
             });
             document.getElementById('pvBtn').addEventListener('click', preview);
@@ -710,6 +1005,7 @@
             document.getElementById('kbList').innerHTML = skeleton();
             loadSettings();
             loadKnowledge();
+            loadDocuments();
 
             // Sekali saat konsol dibuka: kalau antrean sedang macet, admin
             // langsung tahu — tanpa menunggu ada dokumen tertahan lebih dulu.

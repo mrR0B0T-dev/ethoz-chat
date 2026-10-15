@@ -69,10 +69,19 @@ class JobdescTest extends TestCase
             ->buildSystemPrompt($question);
     }
 
-    /** Potongan blok konteks saja — offset strrpos() berbasis byte. */
+    /**
+     * Potongan blok konteks saja — offset strrpos() berbasis byte. Berhenti
+     * di "</KONTEKS>": sesudah blok itu masih ada instruksi penanda sumber,
+     * yang tidak boleh ikut terukur sebagai isi konteks.
+     */
     protected function konteks(string $prompt): string
     {
-        return substr($prompt, (int) strrpos($prompt, '<KONTEKS>'));
+        $start = (int) strrpos($prompt, '<KONTEKS>');
+        $end = strpos($prompt, '</KONTEKS>', $start);
+
+        return $end === false
+            ? substr($prompt, $start)
+            : substr($prompt, $start, $end - $start + strlen('</KONTEKS>'));
     }
 
     public function test_pertanyaan_jabatan_membawa_seluruh_bagian_jobdesc(): void
