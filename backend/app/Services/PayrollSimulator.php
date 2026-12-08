@@ -173,7 +173,7 @@ class PayrollSimulator
         }
 
         $hasil['total'] = (int) round($total);
-        $hasil['catatan'][] = 'Hitungan ini memakai gaji sebulan yang Anda sebutkan dan belum memperhitungkan pajak '
+        $hasil['catatan'][] = 'Hitungan ini memakai gaji sebulan yang disebutkan dan belum memperhitungkan pajak '
             .'maupun komponen lain. Berhak atas upah lembur hanya Pegawai Pelaksana dan Pegawai non-pelaksana '
             .'yang menjalankan lembur atas dasar perintah lembur dari Perseroan.';
 
@@ -220,10 +220,13 @@ class PayrollSimulator
         return false;
     }
 
-    /** "Rp 1.234.567" — pembulatan ke rupiah penuh. */
+    /**
+     * "Rp1.234.567" — pembulatan ke rupiah penuh, format yang diwajibkan modul
+     * simulasi (model memakai angka blok ini apa adanya).
+     */
     protected function rp(float $value): string
     {
-        return 'Rp '.number_format(round($value), 0, ',', '.');
+        return 'Rp'.number_format(round($value), 0, ',', '.');
     }
 
     /** 1.5 → "1,5" dan 2.0 → "2", mengikuti penulisan Indonesia. */

@@ -14,6 +14,9 @@ class ChatbotMessage extends Model
 
     public const FALLBACK = 'fallback';
 
+    /** Anggaran unit pegawai habis (mode "block") — dijawab pesan baku. */
+    public const BLOCKED = 'budget_blocked';
+
     protected $guarded = [];
 
     protected $casts = [

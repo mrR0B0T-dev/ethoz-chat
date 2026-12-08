@@ -4,16 +4,27 @@ namespace App\Http\Controllers;
 
 use App\Models\ChatbotConversation;
 use App\Models\ChatbotMessage;
+use App\Models\ChatbotSetting;
+use App\Models\User;
+use App\Services\AnthropicClient;
 use App\Services\ChatbotService;
 use App\Services\SourceMarker;
 use App\Services\SourceMarkerStream;
+use App\Services\Usage\BudgetBlockedException;
+use App\Services\Usage\BudgetGuard;
+use App\Services\Usage\CallContext;
+use App\Services\Usage\UsagePurpose;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 
 class ChatbotController extends Controller
 {
+    public function __construct(
+        protected AnthropicClient $anthropic,
+        protected BudgetGuard $budgets,
+    ) {}
+
     /** Balasan cadangan saat asisten tidak bisa dihubungi. */
     private const FALLBACK_REPLY = 'Maaf, asisten sedang sibuk. Coba lagi sebentar.';
 
@@ -45,14 +56,25 @@ class ChatbotController extends Controller
         $question = $this->lastUserQuestion($messages);
         $conversation = $this->conversationFor($request, $question);
 
-        $this->record($conversation, 'user', $question);
+        $asked = $this->record($conversation, 'user', $question);
+
+        // Semua panggilan API untuk pertanyaan ini — penulisan ulang kueri
+        // dan jawabannya — berbagi satu turn_id di buku besar biaya.
+        $turn = CallContext::turn($request->user(), $conversation->id, $asked->id);
+
+        // Anggaran mode "block" sudah habis: pesan baku, tanpa mencari
+        // dokumen dan tanpa memanggil model.
+        if ($this->isBlocked($request->user())) {
+            return $this->blocked($conversation);
+        }
 
         // Dokumen dicari dari SELURUH percakapan, bukan pesan terakhir saja:
         // "ya boleh" atas tawaran asisten tidak memuat satu pun kata yang bisa
         // dicari. Yang diberikan riwayat utuh dari klien, bukan $messages yang
         // sudah dipangkas untuk model — tawaran yang dirujuk "ya" bisa saja
-        // berada di giliran yang terpangkas.
-        $context = $service->buildFor($data['messages']);
+        // berada di giliran yang terpangkas. Pegawai yang bertanya ikut
+        // diberikan: datanya dipakai simulasi perhitungan miliknya sendiri.
+        $context = $service->buildFor($data['messages'], $request->user(), $turn);
 
         // Tidak ada satu pun potongan dokumen yang cocok: balas penolakan baku
         // TANPA memanggil model. Ini menutup satu kelas halusinasi seluruhnya —
@@ -61,9 +83,7 @@ class ChatbotController extends Controller
             return $this->refuse($conversation, $service->refusal());
         }
 
-        $apiKey = config('services.anthropic.key');
-
-        if (blank($apiKey)) {
+        if (! $this->anthropic->configured()) {
             Log::error('Chatbot: ANTHROPIC_API_KEY belum diisi di .env.');
 
             return $this->fallback($conversation, 'missing_api_key');
@@ -72,11 +92,7 @@ class ChatbotController extends Controller
         $startedAt = microtime(true);
 
         try {
-            $response = Http::withHeaders([
-                'x-api-key' => $apiKey,
-                'anthropic-version' => '2023-06-01',
-                'content-type' => 'application/json',
-            ])->timeout(60)->post($this->messagesUrl(), [
+            $response = $this->anthropic->messages([
                 'model' => config('services.anthropic.model'),
                 'max_tokens' => (int) config('chatbot.grounded.max_tokens'),
                 // JANGAN kirim temperature / top_p / top_k. Claude Sonnet 5
@@ -87,7 +103,10 @@ class ChatbotController extends Controller
                 // Kutipan yang persis dijaga lewat instruksi di system prompt.
                 'system' => $context['prompt'],
                 'messages' => $messages,
-            ]);
+            ], $turn->for(UsagePurpose::Jawaban), timeout: 60);
+        } catch (BudgetBlockedException) {
+            // Anggaran habis tepat di antara pemeriksaan di atas dan panggilan ini.
+            return $this->blocked($conversation);
         } catch (ConnectionException $e) {
             // Timeout / DNS / jaringan mati. Tanpa catch ini request berakhir 500.
             Log::error('Chatbot: gagal menghubungi Anthropic.', ['error' => $e->getMessage()]);
@@ -193,9 +212,7 @@ class ChatbotController extends Controller
             return response()->json(['reply' => 'Silakan tulis pertanyaan Anda terlebih dahulu.'], 422);
         }
 
-        $apiKey = config('services.anthropic.key');
-
-        if (blank($apiKey)) {
+        if (! $this->anthropic->configured()) {
             Log::error('Chatbot: ANTHROPIC_API_KEY belum diisi di .env.');
 
             return response()->json(['reply' => self::FALLBACK_REPLY], 503);
@@ -203,10 +220,29 @@ class ChatbotController extends Controller
 
         $question = $this->lastUserQuestion($messages);
         $conversation = $this->conversationFor($request, $question);
-        $this->record($conversation, 'user', $question);
+        $asked = $this->record($conversation, 'user', $question);
+        $turn = CallContext::turn($request->user(), $conversation->id, $asked->id);
 
-        // Sama seperti send(): pencarian membaca seluruh percakapan.
-        $context = $service->buildFor($data['messages']);
+        // Sama seperti send(): anggaran mode "block" yang habis dijawab pesan
+        // baku, dialirkan seperti penolakan supaya klien memakai alur yang sama.
+        if ($this->isBlocked($request->user())) {
+            $notice = $this->blockNotice();
+            $answer = $this->record($conversation, 'assistant', $notice, [
+                'outcome' => ChatbotMessage::BLOCKED,
+                'latency_ms' => 0,
+                'sources' => [],
+            ]);
+
+            return response()->stream(
+                fn () => $this->relayRefusal($conversation, $answer, $notice),
+                200,
+                $this->streamHeaders(),
+            );
+        }
+
+        // Sama seperti send(): pencarian membaca seluruh percakapan, dan
+        // pegawai yang bertanya mengisi data simulasinya sendiri.
+        $context = $service->buildFor($data['messages'], $request->user(), $turn);
 
         // Sama seperti jalur biasa: tanpa potongan dokumen yang cocok, model
         // tidak dipanggil sama sekali. Penolakannya tetap dialirkan lewat SSE
@@ -230,7 +266,7 @@ class ChatbotController extends Controller
         $refusal = $service->refusal();
 
         return response()->stream(
-            fn () => $this->relay($apiKey, $messages, $context, $conversation, $answer, $refusal),
+            fn () => $this->relay($turn, $messages, $context, $conversation, $answer, $refusal),
             200,
             $this->streamHeaders(),
         );
@@ -249,7 +285,10 @@ class ChatbotController extends Controller
         ];
     }
 
-    /** Alirkan penolakan baku tanpa pernah menyentuh API model. */
+    /**
+     * Alirkan penolakan baku tanpa pernah menyentuh API model — juga pesan
+     * anggaran habis (mode "block").
+     */
     protected function relayRefusal(ChatbotConversation $conversation, ChatbotMessage $answer, string $refusal): void
     {
         $this->openStream();
@@ -267,16 +306,18 @@ class ChatbotController extends Controller
     /**
      * Teruskan aliran dari Anthropic ke klien, lalu simpan hasil + metrik.
      *
-     * Yang diteruskan hanya teks (content_block_delta bertipe text_delta):
-     * model 5.x berpikir lebih dulu, dan thinking_delta / signature_delta
-     * bukan untuk dibaca pegawai.
+     * Transportnya — membaca hulu, mengenali selesai/galat/putus, menghitung
+     * token, dan mencatat biayanya — milik AnthropicClient::stream(). Di sini
+     * tinggal isinya: yang diteruskan hanya teks (content_block_delta bertipe
+     * text_delta); model 5.x berpikir lebih dulu, dan thinking_delta /
+     * signature_delta bukan untuk dibaca pegawai.
      *
      * Aliran dianggap SELESAI hanya bila message_stop diterima. Koneksi hulu
      * yang putus di tengah dulu terbaca sebagai jawaban utuh — pegawai melihat
      * jawaban terpotong tanpa tanda apa pun. Kini klien menerima `error`, teks
      * yang sudah tampil tetap ada, dan koneksi ditutup rapi dengan `done`.
      */
-    protected function relay(string $apiKey, array $messages, array $context, ChatbotConversation $conversation, ChatbotMessage $answer, string $refusal): void
+    protected function relay(CallContext $turn, array $messages, array $context, ChatbotConversation $conversation, ChatbotMessage $answer, string $refusal): void
     {
         $this->openStream();
 
@@ -287,118 +328,44 @@ class ChatbotController extends Controller
         ]);
 
         $startedAt = microtime(true);
-        $text = '';    // seluruh teks dari hulu, termasuk penanda sumber
         $shown = '';   // yang benar-benar dikirim ke pegawai
         // Penanda [SUMBER: …] tiba sepotong demi sepotong di ujung aliran.
         // Penyaring ini menahan "[" yang masih mungkin menjadi awal penanda
         // dan tidak pernah meneruskannya — "[SUMB" tidak sempat tampil.
         $filter = new SourceMarkerStream;
-        $usage = ['input_tokens' => null, 'output_tokens' => null];
-        $model = config('services.anthropic.model');
-        $stopReason = null;
-        $complete = false; // message_stop diterima
-        $failed = false;   // hulu menolak, mengirim galat, atau putus
-        $aborted = false;  // pegawai menutup koneksi (tombol Hentikan)
+        $lastWrite = microtime(true);
 
         try {
-            $response = Http::withHeaders([
-                'x-api-key' => $apiKey,
-                'anthropic-version' => '2023-06-01',
-                'content-type' => 'application/json',
-            ])
-                // stream=true membuat Guzzle memakai StreamHandler: potongan
-                // dibaca begitu tiba, bukan setelah jawaban utuh terunduh.
-                // Batas waktunya berlaku PER PEMBACAAN — jawaban panjang tidak
-                // terpotong, hulu yang macet tetap dihentikan.
-                ->withOptions(['stream' => true])
-                ->timeout(self::STREAM_IDLE_TIMEOUT)
-                ->post($this->messagesUrl(), [
-                    'model' => $model,
+            $upstream = $this->anthropic->stream(
+                [
+                    'model' => config('services.anthropic.model'),
                     'max_tokens' => (int) config('chatbot.grounded.max_tokens'),
                     // Lihat catatan di send(): tanpa temperature / top_p / top_k.
                     'system' => $context['prompt'],
                     'messages' => $messages,
-                    'stream' => true,
-                ]);
+                ],
+                $turn->for(UsagePurpose::Jawaban),
+                onEvent: function (array $event) use ($filter, &$shown, &$lastWrite) {
+                    $piece = ($event['type'] ?? '') === 'content_block_delta'
+                        && ($event['delta']['type'] ?? '') === 'text_delta'
+                        ? (string) ($event['delta']['text'] ?? '')
+                        : '';
 
-            if ($response->failed()) {
-                // Status saja tidak cukup: 400 karena parameter keliru dan 400
-                // karena saldo habis terlihat sama di log. Badan galat masih
-                // utuh di sini karena alirannya belum dibaca sama sekali.
-                Log::error('Chatbot(stream): Anthropic membalas error.', [
-                    'status' => $response->status(),
-                    'type' => $response->json('error.type'),
-                    'message' => $response->json('error.message'),
-                    'request_id' => $response->header('request-id'),
-                ]);
-                $failed = true;
-            } else {
-                $body = $response->toPsrResponse()->getBody();
-                $buffer = '';
-                $lastWrite = microtime(true);
-
-                while (! $complete && ! $failed && ! $body->eof()) {
-                    $chunk = $body->read(2048);
-
-                    if ($chunk === '' && $body->getMetadata('timed_out')) {
-                        Log::error('Chatbot(stream): hulu diam melewati batas tunggu.', [
-                            'detik' => self::STREAM_IDLE_TIMEOUT,
-                        ]);
-                        $failed = true;
-
-                        break;
+                    if ($piece === '') {
+                        return;
                     }
 
-                    // Sisakan penggalan terakhir yang mungkin belum utuh.
-                    $lines = explode("\n", $buffer.$chunk);
-                    $buffer = array_pop($lines);
+                    $safe = $filter->push($piece);
 
-                    foreach ($lines as $line) {
-                        $event = $this->upstreamEvent($line);
-
-                        switch ($event['type'] ?? '') {
-                            case 'message_start':
-                                $model = $event['message']['model'] ?? $model;
-                                $usage = $this->usage($usage, $event['message']['usage'] ?? []);
-                                break;
-                            case 'content_block_delta':
-                                $piece = ($event['delta']['type'] ?? '') === 'text_delta'
-                                    ? (string) ($event['delta']['text'] ?? '')
-                                    : '';
-
-                                if ($piece !== '') {
-                                    $text .= $piece;
-                                    $safe = $filter->push($piece);
-
-                                    // Potongan yang seluruhnya tertahan tidak
-                                    // dikirim sebagai delta kosong.
-                                    if ($safe !== '') {
-                                        $shown .= $safe;
-                                        $this->emit('delta', ['text' => $safe]);
-                                        $lastWrite = microtime(true);
-                                    }
-                                }
-                                break;
-                            case 'message_delta':
-                                $usage = $this->usage($usage, $event['usage'] ?? []);
-                                $stopReason = $event['delta']['stop_reason'] ?? $stopReason;
-                                break;
-                            case 'message_stop':
-                                $complete = true;
-                                break;
-                            case 'error':
-                                Log::error('Chatbot(stream): galat di tengah aliran.', ['event' => $event]);
-                                $failed = true;
-                                break;
-                        }
-
-                        // Satu pembacaan bisa memuat beberapa peristiwa: apa pun
-                        // sesudah galat atau message_stop tidak diteruskan.
-                        if ($failed || $complete) {
-                            break;
-                        }
+                    // Potongan yang seluruhnya tertahan tidak dikirim sebagai
+                    // delta kosong.
+                    if ($safe !== '') {
+                        $shown .= $safe;
+                        $this->emit('delta', ['text' => $safe]);
+                        $lastWrite = microtime(true);
                     }
-
+                },
+                onTick: function () use (&$lastWrite) {
                     // Model berpikir dulu sebelum menulis — bisa belasan detik
                     // tanpa teks. Komentar SSE menjaga proxy tetap mengalirkan.
                     if (microtime(true) - $lastWrite >= self::KEEPALIVE_SECONDS) {
@@ -408,29 +375,24 @@ class ChatbotController extends Controller
 
                     // Pegawai menekan "Hentikan": berhenti membaca hulu supaya
                     // token tidak terus terbuang untuk jawaban yang tidak dibaca.
-                    if (connection_aborted()) {
-                        $aborted = true;
+                    return ! connection_aborted();
+                },
+                idleTimeout: self::STREAM_IDLE_TIMEOUT,
+            );
+        } catch (BudgetBlockedException) {
+            $this->relayBlocked($answer);
 
-                        break;
-                    }
-                }
-
-                if (! $complete && ! $failed && ! $aborted) {
-                    Log::error('Chatbot(stream): aliran hulu berakhir sebelum selesai.', [
-                        'karakter_diterima' => mb_strlen($text),
-                    ]);
-                    $failed = true;
-                }
-
-                $body->close();
-            }
-        } catch (ConnectionException $e) {
-            Log::error('Chatbot(stream): gagal menghubungi Anthropic.', ['error' => $e->getMessage()]);
-            $failed = true;
-        } catch (\Throwable $e) {
-            Log::error('Chatbot(stream): aliran terputus.', ['error' => $e->getMessage()]);
-            $failed = true;
+            return;
         }
+
+        $failed = $upstream->failed;     // hulu menolak, mengirim galat, atau putus
+        $aborted = $upstream->aborted;   // pegawai menutup koneksi (tombol Hentikan)
+        $stopReason = $upstream->stopReason;
+        $model = $upstream->model;
+        $usage = [
+            'input_tokens' => $upstream->usage->known('input'),
+            'output_tokens' => $upstream->usage->known('output'),
+        ];
 
         $latency = (int) round((microtime(true) - $startedAt) * 1000);
 
@@ -546,37 +508,71 @@ class ChatbotController extends Controller
         }
     }
 
-    /** Satu baris aliran hulu sebagai peristiwa, atau null bila bukan baris data. */
-    protected function upstreamEvent(string $line): ?array
+    /** Anggaran habis setelah aliran dibuka: pesan baku menggantikan jawaban. */
+    protected function relayBlocked(ChatbotMessage $answer): void
     {
-        $line = trim($line);
+        $notice = $this->blockNotice();
 
-        if (! str_starts_with($line, 'data:')) {
-            return null;
-        }
+        $answer->update([
+            'content' => $notice,
+            'outcome' => ChatbotMessage::BLOCKED,
+            'latency_ms' => 0,
+            'sources' => [],
+        ]);
 
-        $event = json_decode(trim(substr($line, 5)), true);
-
-        return is_array($event) ? $event : null;
+        $this->emit('delta', ['text' => $notice]);
+        $this->emit('sources', ['sources' => [], 'source_details' => []]);
+        $this->emit('suggestions', ['suggestions' => []]);
+        $this->emit('done', ['message_id' => $answer->id, 'latency_ms' => 0]);
     }
 
     /**
-     * Gabungkan pemakaian token dari message_start dan message_delta. Angka
-     * pada message_delta adalah total AKHIR (kumulatif), jadi yang terakhir
-     * menang.
+     * Apakah anggaran mode "block" milik unit pegawai ini sudah habis?
      *
-     * @param  array{input_tokens: ?int, output_tokens: ?int}  $usage
-     * @return array{input_tokens: ?int, output_tokens: ?int}
+     * Pemeriksaan yang rusak tidak boleh mematikan chatbot: dianggap tidak
+     * diblokir, dan AnthropicClient tetap menegakkannya lagi per panggilan.
      */
-    protected function usage(array $usage, array $reported): array
+    protected function isBlocked(?User $user): bool
     {
-        foreach (['input_tokens', 'output_tokens'] as $key) {
-            if (isset($reported[$key]) && is_numeric($reported[$key])) {
-                $usage[$key] = (int) $reported[$key];
-            }
-        }
+        try {
+            return $this->budgets->decide($user)->blocked;
+        } catch (\Throwable $e) {
+            Log::error('Biaya: pemeriksaan anggaran gagal, pertanyaan dilanjutkan.', ['error' => $e->getMessage()]);
 
-        return $usage;
+            return false;
+        }
+    }
+
+    /**
+     * Pesan baku untuk anggaran yang habis — bukan galat. Sapaannya mengikuti
+     * pengaturan Konsol, sama seperti modul simulasi (ChatbotService).
+     */
+    protected function blockNotice(): string
+    {
+        $notice = (string) config('chatbot.usage.block_message');
+        $address = trim((string) ChatbotSetting::current()->address) ?: 'Kamu';
+
+        return $address === 'Kamu' ? $notice : preg_replace('/\bKamu\b/u', $address, $notice);
+    }
+
+    /** Balas pesan anggaran habis dengan bentuk respons yang sama seperti penolakan. */
+    protected function blocked(ChatbotConversation $conversation)
+    {
+        $notice = $this->blockNotice();
+
+        $message = $this->record($conversation, 'assistant', $notice, [
+            'outcome' => ChatbotMessage::BLOCKED,
+            'latency_ms' => 0,
+            'sources' => [],
+        ]);
+
+        return response()->json([
+            'reply' => $notice,
+            'conversation_id' => $conversation->id,
+            'message_id' => $message->id,
+            'sources' => [],
+            'source_details' => [],
+        ]);
     }
 
     /**
@@ -662,12 +658,6 @@ class ChatbotController extends Controller
         $opening = trim(explode('.', $refusal, 2)[0]);
 
         return $opening !== '' && str_starts_with(ltrim($text, " \t\n\"“"), $opening);
-    }
-
-    /** Endpoint Messages API. ANTHROPIC_BASE_URL dapat mengarahkannya ke gateway atau proxy. */
-    protected function messagesUrl(): string
-    {
-        return rtrim((string) config('services.anthropic.base_url'), '/').'/v1/messages';
     }
 
     /** Kirim satu peristiwa SSE dan dorong keluar dari buffer. */

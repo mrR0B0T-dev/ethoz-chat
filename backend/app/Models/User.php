@@ -11,7 +11,9 @@ use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
 use Laravel\Sanctum\HasApiTokens;
 
-#[Fillable(['name', 'email', 'password', 'role'])]
+// nip dan unit_kerja diisi sinkronisasi data HR; unit_kerja menentukan tenant
+// biaya setiap panggilan chatbot (App\Services\Usage\TenantResolver).
+#[Fillable(['name', 'email', 'password', 'role', 'nip', 'unit_kerja'])]
 #[Hidden(['password', 'remember_token'])]
 class User extends Authenticatable
 {

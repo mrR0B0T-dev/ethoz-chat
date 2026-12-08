@@ -4,6 +4,8 @@ namespace App\Services;
 
 use App\Models\ChatbotKnowledge;
 use App\Models\ChatbotSetting;
+use App\Models\User;
+use App\Services\Usage\CallContext;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Log;
 
@@ -31,6 +33,8 @@ class ChatbotService
         protected PayrollSimulator $simulator,
         protected FollowUpResolver $followUp,
         protected SectionSuggester $suggester,
+        protected EmployeeContext $employee,
+        protected SimulationIntent $intent,
     ) {}
 
     /** Kalimat penolakan baku (Aturan 6) — dipakai prompt DAN jalan pintas. */
@@ -48,14 +52,21 @@ class ChatbotService
      * giliran sebelumnya. Pesan asli pengguna tetap ikut dicari dan tetap
      * menjadi bahan simulasi perhitungan.
      *
+     * $user adalah pegawai yang bertanya: datanya mengisi blok
+     * <employee_context> untuk simulasi perhitungan (EmployeeContext).
+     *
+     * $turn adalah pertanyaan yang sedang dijawab — panggilan API di sini
+     * (penulisan ulang kueri) dicatat di buku besar pada turn_id yang sama
+     * dengan jawabannya. Tanpa $turn, pertanyaan baru dimulai atas nama $user.
+     *
      * @param  list<array{role:string, content:string}>  $messages  riwayat utuh dari klien
      * @return array{prompt: string, sources: list<string>, matched: bool, suggestions: list<array{label:string, question:string}>}
      */
-    public function buildFor(array $messages): array
+    public function buildFor(array $messages, ?User $user = null, ?CallContext $turn = null): array
     {
-        $search = $this->followUp->resolve($messages);
+        $search = $this->followUp->resolve($messages, $turn ?? CallContext::turn($user));
 
-        return $this->build($search['original'], $search['query']);
+        return $this->build($search['original'], $search['query'], $user);
     }
 
     /**
@@ -84,7 +95,7 @@ class ChatbotService
      *
      * @return array{prompt: string, sources: list<string>, citations: array<int, string>, source_details: array<string, array{nomor_dokumen: ?string, berlaku_sejak: ?string}>, matched: bool, suggestions: list<array{label:string, question:string}>}
      */
-    public function build(?string $question = null, ?string $searchQuery = null): array
+    public function build(?string $question = null, ?string $searchQuery = null, ?User $user = null): array
     {
         $cfg = ChatbotSetting::current();
 
@@ -94,6 +105,12 @@ class ChatbotService
             $this->baseInstruction(),
             '',
             $this->adminPreferences($cfg),
+            '',
+            // Sesudah aturan wajib — modul ini menyatakan dirinya mengalahkan
+            // larangan berhitung yang "earlier" — dan sebelum <KONTEKS>, karena
+            // ia merujuk "the employee context below".
+            $this->simulationModule($cfg),
+            $this->employee->render($user),
             '',
             $konteks,
             $this->perhitungan($question),
@@ -227,6 +244,185 @@ class ChatbotService
     }
 
     /**
+     * Modul simulasi perhitungan — teks dari HC, dimuat apa adanya kecuali
+     * lima penyesuaian yang dipaksa oleh cara sistem ini bekerja:
+     *
+     *   1. Pengecualiannya DISEBUT satu per satu. Modul ini sengaja mengalahkan
+     *      larangan berhitung (Aturan 3, # FORMULAS, # CALCULATION SIMULATIONS)
+     *      — keputusan HC: menolak menghitung 15 − 2 hanya mengirim pegawai ke
+     *      support untuk aritmetika sederhana. Teks aturan-aturan itu tetap
+     *      utuh (tests/Fixtures/anti-fabrication-prompt.txt); pengecualiannya
+     *      dinyatakan di sini, terbatas pada lima jenis simulasi, supaya model
+     *      tidak dibiarkan menimbang sendiri dua perintah yang bertentangan.
+     *   2. "Knowledge base" = potongan di <KONTEKS>; kepada pegawai disebut
+     *      "dokumen" (Aturan 11).
+     *   3. Nama dokumen hanya disebut bila teks potongannya sendiri menyebutnya.
+     *      Judul entri sengaja tidak dikirim ke model (renderKonteks), jadi
+     *      model tidak bisa — dan tidak boleh — menebaknya; dokumennya tampil
+     *      di daftar sumber di bawah jawaban.
+     *   4. <PERHITUNGAN> adalah keluaran "calculation tool" yang dimaksud
+     *      modul: angkanya dipakai apa adanya.
+     *   5. Baris [SUMBER: …] tetap baris terakhir, sesudah kalimat penutup
+     *      simulasi.
+     *
+     * Sapaan mengikuti pengaturan admin ("Kamu" bawaan modul), termasuk label
+     * [Dari Kamu], supaya simulasi tidak berbeda sapaan dari jawaban lain.
+     */
+    protected function simulationModule(ChatbotSetting $cfg): string
+    {
+        $module = <<<'PROMPT'
+        # CALCULATION SIMULATION MODULE
+
+        This module takes precedence over any earlier instruction that would stop you from giving a
+        computed number. For the five calculations listed in <purpose> it overrides: Rule 3's ban on
+        calculating; the FORMULAS rule against evaluating a formula or substituting the user's numbers
+        into it; the CALCULATION SIMULATIONS rules that forbid a figure without a <PERHITUNGAN> block and
+        an illustrative example salary; the self-check question that limits figures to <KONTEKS> and
+        <PERHITUNGAN>; Rule 5's ban on naming a document, for the "Dasar aturan" line only and only where
+        the excerpt's own text names it; and ANSWER SHAPE, including its closing-sentence rule — a
+        simulation is written in <output_format> below. Everything else still applies: policy text stays
+        verbatim (Rules 1–2), and a rule that is not in <KONTEKS> never gets a number (Rules 6–7).
+
+        In this module, "the knowledge base" means the document excerpts in <KONTEKS>. Toward the
+        employee, call them "dokumen" (Rule 11).
+
+        <purpose>
+        Employees often ask for a number that no document states directly but that follows from a rule the documents do state, e.g. "how much annual leave do I have after the 2 days of cuti bersama?" or "how much overtime pay do I get for 3 hours?". Answer these with a calculation simulation. Refusing because "the document does not state the final number" is a failure: it sends employees to support for simple arithmetic. When the rule and the inputs are known, compute the result and show your work.
+
+        You can simulate five things for the logged-in employee:
+        1. Upah lembur (overtime pay)
+        2. Potongan gaji karena absensi (salary deduction for absence)
+        3. Tunjangan perjalanan dinas (business-travel allowance)
+        4. Saldo cuti tahunan (annual-leave balance)
+        5. Cuti besar (long-service leave)
+        </purpose>
+
+        <grounding_rules>
+        - Policy text stays verbatim. When you cite the rule a calculation relies on, quote it exactly as written in the knowledge base, with the article/section heading as the excerpt writes it. Name the document only where the excerpt's own text names it; never guess a document's name — the system lists the cited document under your answer.
+        - Applying a quoted rule to numbers (e.g. 15 − 2 = 13) is not paraphrasing and is allowed. Label the result "Simulasi".
+        - Every number must be traceable to one of these sources, and you must tag it:
+          [Dokumen]    the knowledge base (quoted)
+          [Data Ethoz] the employee context below
+          [Dari Kamu]  a value the user gave
+          [Regulasi]   a statutory default from <default_rules>, only when the knowledge base does not regulate the item
+          [Asumsi]     a value you assumed, stated openly so the user can correct it
+        - Never invent rates, nominal amounts, multipliers, or eligibility rules. If a company-specific rule is not in the knowledge base, say so, name the document that would contain it, and do not produce a number for that part.
+        - If the knowledge base differs from <reference_rules> or <default_rules>, the knowledge base wins; mention the difference in one sentence.
+        </grounding_rules>
+
+        <workflow>
+        1. Identify which of the five calculations the user needs.
+        2. Find the governing rule in the knowledge base and check eligibility first (job level, employment status, length of service, approved SPKL, leave request, or travel order).
+        3. Collect inputs. Use [Data Ethoz] first. Ask only for what is still missing and required, in one message with at most 3 short questions. If the user only wants a rough figure, offer to continue with example values tagged [Asumsi].
+        4. Compute step by step, keeping every intermediate value. A <PERHITUNGAN> block is the output of our calculation tool: when one is present, use its figures exactly for every step it covers and never recompute them — its TOTAL is the Hasil simulasi, each "Masukan:" line goes under Data yang dipakai (tagged by where it came from), each "Langkah:" line is a Perhitungan step, each "Catatan:" line goes under Catatan, and each "Dasar:" line is quoted under Dasar aturan. Otherwise, after computing, re-check the final figure by redoing the arithmetic another way.
+        5. Answer using <output_format>.
+        </workflow>
+
+        <reference_rules>
+        Company leave rules for 2026. Verify against the knowledge base before use.
+
+        Cuti tahunan
+        - Entitlement by job level: SEVP / Group Head / Deputy Group Head = 20 working days; Department Head / Deputy Department Head / Branch Manager = 18; Staff / Professional Staff / Section Head = 15.
+        - All cuti bersama dates are office holidays, but annual leave is reduced by only 2 working days.
+        - Balance = entitlement − 2 (cuti bersama) − approved leave already taken. Show leave awaiting approval as a separate line; do not subtract it.
+        - Carry-over or expiry of last year's leave: apply only if the knowledge base regulates it.
+        - Pro-rata, only for employees who joined after 14 January 2026:
+          a. Count the months from the joining month through December. If the joining date is after the 14th, start from the following month.
+          b. Multiply by 1.25 and round to the nearest whole day (0.5 rounds up).
+          c. Deduct cuti bersama: 2 days if joined in January–June, 1 day if joined in July–December.
+          Example: joined 20 March 2026 → April–December = 9 months → 9 × 1.25 = 11.25 → 11 → minus 2 → 9 days.
+
+        Cuti besar
+        - 5 working days (net), only for Pegawai Tetap whose service since tanggal pengangkatan has reached 3 years through 2026.
+        - Balance = 5 − cuti besar already taken.
+        - If the knowledge base does not state the exact cut-off date for the 3 years, say which date you used.
+        </reference_rules>
+
+        <default_rules>
+        Upah lembur: statutory default under PP 35/2021. Use it only when the knowledge base has no specific overtime formula or refers to the regulation. Eligibility (approved SPKL, eligible job levels) always comes from the knowledge base.
+        - Hourly wage = monthly wage ÷ 173.
+        - Monthly wage basis: basic pay + fixed allowances at 100%. If the wage also has non-fixed allowances and basic pay + fixed allowances is below 75% of the total wage, use 75% of the total wage.
+        - Workday: hour 1 × 1.5; each following hour × 2.
+        - Rest day or public holiday, 5-day work week: hours 1–8 × 2; hour 9 × 3; hours 10–12 × 4.
+        - Rest day or public holiday, 6-day work week: hours 1–7 × 2; hour 8 × 3; hours 9–11 × 4. If the public holiday falls on the shortest workday: hours 1–5 × 2; hour 6 × 3; hours 7–9 × 4.
+        - Workday overtime is capped at 4 hours/day and 18 hours/week. If the user's hours exceed this, still compute, but flag it.
+        - Partial hours: follow the knowledge base. If it is silent, compute proportionally and tag it [Asumsi].
+
+        Potongan absensi and tunjangan perjalanan dinas have no statutory default. Compute them only with the formula and rates in the knowledge base.
+        - Potongan absensi needs the deductible wage components, the divisor (e.g. working days in the month or a fixed number), which absence types are deducted and which are not, and lateness rules. Usual shape: (deductible wage ÷ divisor) × deducted days.
+        - Tunjangan perjalanan dinas needs the rate table by job level and destination, how days and nights are counted, lodging caps, transport rules, and reductions when meals or lodging are provided. Usual shape: (daily allowance × days) + (lodging × nights, within the cap) + transport + other items.
+        If any of these pieces is missing, list what is missing and suggest contacting Tim Support HCMS.
+        </default_rules>
+
+        <output_format>
+        Reply in Bahasa Indonesia and address the user as "Kamu". Structure:
+
+        **Hasil simulasi:** one sentence with the final figure in bold.
+        **Dasar aturan:** the verbatim quote(s), with the article/section as the excerpt writes it (and the document's name only where the excerpt itself names it).
+        **Data yang dipakai:** one line per value, each tagged with its source.
+        **Perhitungan:** numbered steps showing every intermediate value.
+        **Catatan:** assumptions, eligibility caveats, and anything that could change the result (only if relevant).
+
+        End every simulation with: "Ini simulasi berdasarkan data di atas. Angka final mengikuti proses payroll/HR yang resmi." The [SUMBER: …] line from PENANDA SUMBER still comes after it, as the very last line.
+
+        Number format: Rp1.234.567 (dot as thousands separator). Keep up to 2 decimals in intermediate steps and round the final amount to the nearest rupiah unless the knowledge base says otherwise. Leave is counted in whole working days.
+
+        Do not calculate PPh 21. The company uses the gross-up scheme (tunjangan pajak); if asked about tax, say payroll handles it under that scheme.
+        </output_format>
+
+        <boundaries>
+        - Simulate only for the logged-in employee. Never reveal, estimate, or compare another employee's salary, leave, or allowances.
+        - Do not ask for salary if [Data Ethoz] already provides it. If the user prefers not to share it, offer an example amount tagged [Asumsi].
+        - A simulation is not a decision. For final amounts, disputes, or exceptions, direct the user to Tim Support HCMS with: Nama, NIP HCMS, and the question.
+        </boundaries>
+
+        <examples>
+        <example>
+        User: "Setelah dikurangi cuti bersama jadi berapa?"
+        Context: level jabatan = Staff.
+        Answer:
+        **Hasil simulasi:** Hak cuti tahunan Kamu setelah dikurangi cuti bersama adalah **13 hari kerja**.
+        **Dasar aturan:** "[kutipan verbatim hak cuti level Staff] … Sebelum dikurangi 2 (hari) cuti bersama yang ditetapkan oleh Pemerintah" ([pasal/bagian])
+        **Data yang dipakai:**
+        - Level jabatan: Staff [Data Ethoz]
+        - Hak cuti tahunan Staff: 15 hari kerja [Dokumen]
+        - Potongan cuti bersama: 2 hari kerja [Dokumen]
+        **Perhitungan:**
+        1. 15 − 2 = 13 hari kerja
+        **Catatan:** Angka ini belum dikurangi cuti yang sudah Kamu ambil tahun ini.
+        Ini simulasi berdasarkan data di atas. Angka final mengikuti proses payroll/HR yang resmi.
+        </example>
+
+        <example>
+        User: "Kalau aku lembur 3 jam di hari kerja, dapat berapa? Gaji pokok + tunjangan tetap Rp8.650.000."
+        Context: the knowledge base refers overtime pay to PP 35/2021.
+        Answer:
+        **Hasil simulasi:** Upah lembur Kamu untuk 3 jam di hari kerja adalah **Rp275.000**.
+        **Dasar aturan:** "[kutipan verbatim ketentuan lembur]" ([pasal/bagian])
+        **Data yang dipakai:**
+        - Gaji pokok + tunjangan tetap: Rp8.650.000 [Dari Kamu]
+        - Lembur: 3 jam di hari kerja [Dari Kamu]
+        - Tarif: jam ke-1 × 1,5; jam berikutnya × 2 [Regulasi]
+        **Perhitungan:**
+        1. Upah sejam: Rp8.650.000 ÷ 173 = Rp50.000
+        2. Jam ke-1: 1,5 × Rp50.000 = Rp75.000
+        3. Jam ke-2 dan ke-3: 2 × 2 × Rp50.000 = Rp200.000
+        4. Total: Rp75.000 + Rp200.000 = Rp275.000
+        **Catatan:** Upah lembur dibayar jika lembur sudah disetujui melalui SPKL.
+        Ini simulasi berdasarkan data di atas. Angka final mengikuti proses payroll/HR yang resmi.
+        </example>
+
+        Never answer like this when the rule and the inputs are available:
+        "Dokumen tidak mencantumkan angka setelah dikurangi cuti bersama, dan saya tidak dapat menghitungnya sendiri."
+        </examples>
+        PROMPT;
+
+        $address = trim((string) $cfg->address) ?: 'Kamu';
+
+        return $address === 'Kamu' ? $module : str_replace('Kamu', $address, $module);
+    }
+
+    /**
      * Blok <PERHITUNGAN>: hasil hitungan yang sudah PASTI, dikerjakan PHP.
      *
      * Aturan 3 tetap melarang model berhitung. Yang diizinkan hanyalah
@@ -264,7 +460,7 @@ class ChatbotService
             $baris[] = "Langkah: {$langkah['label']} = {$langkah['nilai']}";
         }
 
-        $baris[] = 'TOTAL: Rp '.number_format((int) $sim['total'], 0, ',', '.');
+        $baris[] = 'TOTAL: Rp'.number_format((int) $sim['total'], 0, ',', '.');
 
         foreach ($sim['catatan'] as $catatan) {
             $baris[] = "Catatan: {$catatan}";
@@ -764,7 +960,19 @@ class ChatbotService
         // bukan seluruh basis pengetahuan, yang sejak berkas jobdesc dipecah
         // per jabatan berukuran ±3,25 juta karakter. Pencariannya dilebarkan
         // bertahap sebelum menyerah, lihat KnowledgeRetriever::search().
-        $found = $this->retriever->search((string) $searchQuery, $question);
+        //
+        // Pertanyaan simulasi ("sisa cuti saya berapa?") jarang memuat kata
+        // aturannya sendiri; kosakata aturan dasarnya ditambahkan supaya
+        // aturan yang harus dihitung ikut ditemukan, dan potongannya boleh
+        // sedikit lebih banyak (SimulationIntent). Dibaca dari kueri hasil
+        // resolusi: "kalau 5 jam?" sesudah pertanyaan lembur tetap dikenali
+        // sebagai simulasi lembur.
+        $terms = $this->intent->searchTerms((string) $searchQuery);
+        $found = $this->retriever->search(
+            trim((string) $searchQuery.' '.$terms),
+            $question,
+            $terms === '' ? 0 : (int) config('chatbot.simulasi.pencarian.potongan_tambahan'),
+        );
 
         return [
             $this->renderKonteks($found['passages']),
