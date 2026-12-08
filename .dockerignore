@@ -1,0 +1,26 @@
+# Tidak ikut ke image: rahasia lokal, hasil build lokal, dan berkas yang
+# tidak dipakai saat runtime.
+.git
+**/.env
+**/.env.*
+!**/.env.example
+
+backend/vendor
+backend/node_modules
+backend/public/build
+backend/public/app
+backend/storage/logs/*
+backend/storage/framework/cache/*
+backend/storage/framework/sessions/*
+backend/storage/framework/views/*
+backend/database/*.sqlite
+
+mobile/ethoz_chat/build
+mobile/ethoz_chat/.dart_tool
+mobile/ethoz_chat/android
+mobile/ethoz_chat/ios
+mobile/ethoz_chat/linux
+mobile/ethoz_chat/macos
+mobile/ethoz_chat/windows
+
+web-prototype
