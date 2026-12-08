@@ -1,0 +1,2992 @@
+From dc82b799073d111ba7552ced7339053e9fe85d33 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 8 Dec 2026 04:31:09 +0000
+Subject: [PATCH] Siapkan deploy Railway dengan login pegawai
+
+- Backend: POST /api/login dan /api/logout (token Sanctum berumur terbatas,
+  dibatasi 5 percobaan/menit per email+IP), perintah chatbot:user untuk
+  membuat akun, trust proxy untuk HTTPS di balik proxy Railway, dan halaman
+  depan dialihkan ke chat pegawai bila build Flutter web terpasang.
+- Flutter: layar login, sesi tersimpan di perangkat, tombol Keluar, kembali
+  ke login saat token ditolak (401), dan mode same-origin untuk build web.
+  Token pengembangan yang tertanam di kode dihapus.
+- Deploy: Dockerfile tiga tahap (Flutter web, aset Vite, Laravel di
+  FrankenPHP), entrypoint (migrasi, cache, admin pertama, penjadwal), dan
+  panduan DEPLOY-RAILWAY.md.
+- Hapus berkas ethoz-chat-deploy-railway.patch yang sempat di-commit.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01F2sVWvG6psw79CmZXHntEM
+---
+ .dockerignore                                 |   26 +
+ DEPLOY-RAILWAY.md                             |  144 ++
+ Dockerfile                                    |   84 +
+ README.md                                     |    1 +
+ backend/.env.example                          |    8 +
+ backend/app/Console/Commands/ChatbotUser.php  |  153 ++
+ .../Controllers/Auth/ApiTokenController.php   |   70 +
+ backend/app/Providers/AppServiceProvider.php  |   10 +
+ backend/bootstrap/app.php                     |    5 +-
+ backend/config/chatbot.php                    |   15 +
+ backend/routes/api.php                        |   13 +
+ backend/routes/web.php                        |   12 +-
+ backend/tests/Feature/ApiLoginTest.php        |  161 ++
+ docker/Caddyfile                              |   26 +
+ docker/entrypoint.sh                          |   40 +
+ docker/php.ini                                |   14 +
+ ethoz-chat-deploy-railway.patch               | 1494 -----------------
+ mobile/ethoz_chat/lib/auth.dart               |  151 ++
+ mobile/ethoz_chat/lib/ethoz_chatbot.dart      |   37 +-
+ mobile/ethoz_chat/lib/login_screen.dart       |  190 +++
+ mobile/ethoz_chat/lib/main.dart               |   32 +-
+ mobile/ethoz_chat/pubspec.yaml                |    2 +
+ 22 files changed, 1174 insertions(+), 1514 deletions(-)
+ create mode 100644 .dockerignore
+ create mode 100644 DEPLOY-RAILWAY.md
+ create mode 100644 Dockerfile
+ create mode 100644 backend/app/Console/Commands/ChatbotUser.php
+ create mode 100644 backend/app/Http/Controllers/Auth/ApiTokenController.php
+ create mode 100644 backend/tests/Feature/ApiLoginTest.php
+ create mode 100644 docker/Caddyfile
+ create mode 100644 docker/entrypoint.sh
+ create mode 100644 docker/php.ini
+ delete mode 100644 ethoz-chat-deploy-railway.patch
+ create mode 100644 mobile/ethoz_chat/lib/auth.dart
+ create mode 100644 mobile/ethoz_chat/lib/login_screen.dart
+
+diff --git a/.dockerignore b/.dockerignore
+new file mode 100644
+index 0000000..9025727
+--- /dev/null
++++ b/.dockerignore
+@@ -0,0 +1,26 @@
++# Tidak ikut ke image: rahasia lokal, hasil build lokal, dan berkas yang
++# tidak dipakai saat runtime.
++.git
++**/.env
++**/.env.*
++!**/.env.example
++
++backend/vendor
++backend/node_modules
++backend/public/build
++backend/public/app
++backend/storage/logs/*
++backend/storage/framework/cache/*
++backend/storage/framework/sessions/*
++backend/storage/framework/views/*
++backend/database/*.sqlite
++
++mobile/ethoz_chat/build
++mobile/ethoz_chat/.dart_tool
++mobile/ethoz_chat/android
++mobile/ethoz_chat/ios
++mobile/ethoz_chat/linux
++mobile/ethoz_chat/macos
++mobile/ethoz_chat/windows
++
++web-prototype
+diff --git a/DEPLOY-RAILWAY.md b/DEPLOY-RAILWAY.md
+new file mode 100644
+index 0000000..4ec411c
+--- /dev/null
++++ b/DEPLOY-RAILWAY.md
+@@ -0,0 +1,144 @@
++# Deploy Ethoz Chat ke Railway
++
++Hasilnya satu layanan Railway (plus database MySQL) yang menyajikan:
++
++| Alamat | Isi |
++|---|---|
++| `https://<domain>/` | dialihkan ke chat pegawai |
++| `https://<domain>/app/` | chat pegawai (Flutter web), **wajib login** |
++| `https://<domain>/admin/chatbot` | konsol admin (peran `hr` / `admin`) |
++| `https://<domain>/up` | health check |
++
++Railway membangun semuanya dari `Dockerfile` di akar repo: klien Flutter web, aset konsol admin, lalu Laravel di FrankenPHP. Tidak perlu membangun apa pun di komputermu.
++
++---
++
++## Sebelum mulai
++
++1. **Cabut token yang pernah ter-commit.** Repo ini publik, dan riwayat git-nya memuat dua token Sanctum lama. Di database lokal:
++   ```
++   php artisan tinker
++   >>> \Laravel\Sanctum\PersonalAccessToken::whereIn('id', [3, 4])->delete();
++   ```
++   Kalau nanti kamu memindahkan database lokal ke Railway, kosongkan dulu tabel `personal_access_tokens`.
++2. **Aktifkan billing Anthropic** dan pasang batas pemakaian di console. Setiap pertanyaan pegawai memakai kredit Anthropic.
++3. **Pastikan perusahaan setuju** dokumen internal (pedoman, jobdesc) disimpan di server pihak ketiga.
++
++---
++
++## Langkah 1 — Buat proyek dari repo
++
++1. Buka railway.com → **New Project** → **Deploy from GitHub repo** → pilih `mrR0B0T-dev/ethoz-chat`.
++2. Railway menemukan `Dockerfile` di akar repo dan memakainya. Build pertama butuh sekitar 5–10 menit.
++3. Deploy pertama akan **gagal** dengan pesan `APP_KEY belum diisi`. Itu wajar — variabelnya diisi di langkah 3.
++
++## Langkah 2 — Tambah database
++
++Di kanvas proyek: **+ New** → **Database** → **MySQL**. Biarkan namanya `MySQL`, karena variabel di langkah 3 merujuk nama itu.
++
++## Langkah 3 — Isi variabel
++
++Buat `APP_KEY` di komputermu, dari folder `backend`:
++```
++php artisan key:generate --show
++```
++
++Lalu di layanan Ethoz Chat → **Variables** → **Raw Editor**, tempel dan lengkapi:
++
++```env
++APP_NAME="Ethoz Chat"
++APP_KEY=base64:...hasil-perintah-di-atas...
++APP_URL=https://isi-setelah-langkah-4.up.railway.app
++
++DB_CONNECTION=mysql
++DB_HOST=${{MySQL.MYSQLHOST}}
++DB_PORT=${{MySQL.MYSQLPORT}}
++DB_DATABASE=${{MySQL.MYSQLDATABASE}}
++DB_USERNAME=${{MySQL.MYSQLUSER}}
++DB_PASSWORD=${{MySQL.MYSQLPASSWORD}}
++
++SESSION_DRIVER=database
++SESSION_SECURE_COOKIE=true
++CACHE_STORE=database
++QUEUE_CONNECTION=database
++
++ANTHROPIC_API_KEY=sk-ant-...
++ANTHROPIC_MODEL=...sama seperti di .env lokal...
++
++CHATBOT_ADMIN_EMAIL=email-admin@perusahaan.co.id
++CHATBOT_ADMIN_PASSWORD=kata-sandi-kuat-minimal-8-karakter
++```
++
++Catatan:
++- `APP_ENV=production`, `APP_DEBUG=false`, dan `LOG_CHANNEL=stderr` sudah diatur di image. **Jangan pernah** mengisi `APP_DEBUG=true` di sini: halaman galatnya akan menampilkan variabel server, termasuk `ANTHROPIC_API_KEY`.
++- Variabel `ANTHROPIC_*` dan `CHATBOT_*` lain yang kamu pakai di `.env` lokal (mis. `ANTHROPIC_REWRITE_MODEL`) ikut disalin ke sini.
++- `CHATBOT_TOKEN_TTL_HOURS` (bawaan 12) mengatur berapa jam pegawai tetap login sebelum diminta masuk lagi.
++
++## Langkah 4 — Domain dan health check
++
++1. Layanan Ethoz Chat → **Settings** → **Networking** → **Generate Domain**. Bila ditanya port, isi `8080`.
++2. Salin domainnya ke variabel `APP_URL` (dengan `https://`).
++3. **Settings** → **Deploy** → **Healthcheck Path**: `/up`.
++4. Railway men-deploy ulang otomatis setelah variabel berubah. Tunggu sampai statusnya **Active**.
++
++## Langkah 5 — Akun
++
++**Admin pertama** dibuat otomatis dari `CHATBOT_ADMIN_EMAIL` dan `CHATBOT_ADMIN_PASSWORD`. Setelah berhasil login sekali, hapus `CHATBOT_ADMIN_PASSWORD` dari Variables — tidak dipakai lagi, dan rahasia sebaiknya tidak tersimpan lebih lama dari perlu.
++
++**Akun pegawai** dibuat dari dalam server lewat Railway CLI. Pasang CLI-nya, lalu dari folder repo:
++```
++railway login
++railway link
++railway ssh
++```
++Pertama kali, CLI meminta kamu mendaftarkan kunci SSH; ikuti petunjuknya. Di dalam shell server:
++```
++cd /var/www/html
++php artisan chatbot:user dewi@perusahaan.co.id --name="Dewi Lestari" --generate
++```
++Kata sandi acak tampil sekali; sampaikan ke pegawainya lewat kanal yang aman. Opsi lain:
++
++| Opsi | Kegunaan |
++|---|---|
++| `--role=hr` atau `--role=admin` | akses konsol admin (bawaan `staff`) |
++| tanpa `--generate` | kata sandi ditanyakan, tidak ditampilkan |
++
++Lupa kata sandi: jalankan perintah yang sama dengan `--generate`. Token lama pegawai itu ikut dicabut.
++
++> **Jangan** menjalankan `php artisan db:seed` di server. Seeder bawaan membuat akun contoh dengan kata sandi `password`.
++
++## Langkah 6 — Isi basis pengetahuan
++
++Database di Railway masih kosong; isi basis pengetahuan lokal tidak ikut pindah. Login di `/admin/chatbot`, lalu unggah dokumen seperti biasa.
++
++## Langkah 7 — Periksa
++
++1. `https://<domain>/up` → halaman hijau "Application up".
++2. `https://<domain>/` → beralih ke `/app/` dan menampilkan layar login.
++3. Login dengan akun pegawai → ajukan pertanyaan → jawaban muncul kata demi kata.
++4. Tombol **Keluar** di kepala layar → kembali ke layar login.
++5. `https://<domain>/admin/chatbot` → login admin → konsol terbuka.
++
++---
++
++## Bila ada masalah
++
++Semua log ada di layanan Ethoz Chat → **Deployments** → **View Logs**.
++
++| Gejala | Penyebab biasa |
++|---|---|
++| `APP_KEY belum diisi` | Variabel `APP_KEY` kosong. |
++| `Migrasi gagal setelah 10 percobaan` | Variabel `DB_*` salah, atau database belum bernama `MySQL`. |
++| Build gagal di tahap Flutter | Versi Flutter tak cocok dengan kode. Tambahkan variabel `FLUTTER_VERSION` berisi versi dari `flutter --version` di komputermu (mis. `3.44.8`), lalu deploy ulang. |
++| Layar login: "Tidak dapat terhubung ke server" | Deploy belum **Active**, atau domain baru saja dibuat. |
++| Jawaban "asisten sedang sibuk" | Masalah di sisi Anthropic: kunci salah, kredit habis, atau batas pemakaian tercapai. |
++
++## Yang perlu diketahui
++
++- **Penjadwal** (sapu harian dokumen yang masa berlakunya habis) berjalan di dalam kontainer yang sama.
++- **Berkas unggahan** hanya disimpan sementara selama diproses; yang disimpan permanen adalah teksnya, di MySQL. Hindari deploy ulang saat dokumen besar sedang diproses.
++- **Aplikasi mobile** memakai backend yang sama. Bangun dengan alamat server ini:
++  ```
++  flutter build apk --dart-define=ETHOZ_BASE_URL=https://<domain>
++  ```
++- **Login** di sini adalah pengganti sementara. Saat Ethoz Chat disatukan dengan aplikasi Ethoz, login diambil alih autentikasi Ethoz dan akun tidak perlu dibuat manual lagi.
+diff --git a/Dockerfile b/Dockerfile
+new file mode 100644
+index 0000000..04a00fc
+--- /dev/null
++++ b/Dockerfile
+@@ -0,0 +1,84 @@
++# syntax=docker/dockerfile:1
++#
++# Ethoz Chat — satu image berisi backend Laravel, konsol admin, dan klien
++# Flutter web pegawai (disajikan di /app/). Railway membangunnya otomatis dari
++# berkas ini; langkah lengkapnya ada di DEPLOY-RAILWAY.md.
++#
++# Uji di komputer sendiri (opsional):
++#   docker build -t ethoz-chat .
++#   docker run --rm -p 8080:8080 --env-file backend/.env ethoz-chat
++
++# Versi Flutter untuk membangun klien web. Samakan dengan `flutter --version`
++# di komputermu bila ingin hasil yang persis sama (minimal yang membawa
++# Dart 3.12.2, sesuai pubspec.yaml).
++ARG FLUTTER_VERSION=3.50.2
++
++# ── 1. Klien Flutter web pegawai ────────────────────────────────────────────
++FROM debian:bookworm-slim AS flutter
++ARG FLUTTER_VERSION
++RUN apt-get update \
++ && apt-get install -y --no-install-recommends ca-certificates curl git unzip xz-utils \
++ && rm -rf /var/lib/apt/lists/*
++# Langsung dari repositori resmi Flutter, dikloning per TAG (bukan cabang):
++# kloning dangkal per cabang membuat versi Flutter terbaca "0.0.0-unknown"
++# dan pemeriksaan versi SDK di `pub get` gagal.
++RUN git clone --depth 1 --branch "${FLUTTER_VERSION}" https://github.com/flutter/flutter.git /opt/flutter
++ENV PATH="/opt/flutter/bin:${PATH}"
++RUN flutter precache --web
++WORKDIR /src
++COPY mobile/ethoz_chat/ ./
++# ETHOZ_SAME_ORIGIN: aplikasi memanggil API di domain yang sama dengan
++# halamannya, jadi tidak ada alamat server yang tertanam dan tidak perlu CORS.
++RUN flutter pub get \
++ && flutter build web --release --base-href /app/ --dart-define=ETHOZ_SAME_ORIGIN=true
++
++# ── 2. Aset konsol admin (Vite + Tailwind) ──────────────────────────────────
++FROM node:22-bookworm-slim AS assets
++WORKDIR /src
++COPY backend/package.json backend/package-lock.json backend/.npmrc ./
++RUN npm ci
++COPY backend/ ./
++RUN npm run build
++
++# ── 3. Runtime: Laravel di FrankenPHP ───────────────────────────────────────
++FROM dunglas/frankenphp:1-php8.4-bookworm
++
++# Ekstensi PHP: pdo_mysql (MySQL Railway), zip (membaca DOCX), pcntl
++# (queue:work), opcache.
++# Paket sistem: tesseract + poppler untuk OCR PDF hasil pindai, dan tini
++# sebagai init agar proses latar (penjadwal, pekerja antrean) dirapikan.
++RUN install-php-extensions pdo_mysql zip pcntl opcache \
++ && apt-get update \
++ && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-ind poppler-utils tini \
++ && rm -rf /var/lib/apt/lists/*
++
++COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
++
++WORKDIR /var/www/html
++
++# Dependensi lebih dulu: lapisan ini tetap tersimpan selama composer.lock
++# tidak berubah, jadi build berikutnya lebih cepat.
++COPY backend/composer.json backend/composer.lock ./
++RUN composer install --no-dev --no-interaction --no-progress --prefer-dist --no-scripts --no-autoloader
++
++COPY backend/ ./
++COPY --from=assets /src/public/build ./public/build
++COPY --from=flutter /src/build/web ./public/app
++
++RUN composer dump-autoload --optimize --no-dev --no-interaction \
++ && mkdir -p storage/app/private storage/framework/cache/data storage/framework/sessions \
++             storage/framework/views storage/logs bootstrap/cache
++
++COPY docker/php.ini /usr/local/etc/php/conf.d/zz-ethoz.ini
++COPY docker/Caddyfile /etc/frankenphp/Caddyfile
++COPY docker/entrypoint.sh /usr/local/bin/ethoz-entrypoint
++RUN chmod +x /usr/local/bin/ethoz-entrypoint
++
++ENV APP_ENV=production \
++    APP_DEBUG=false \
++    LOG_CHANNEL=stderr \
++    PORT=8080
++
++EXPOSE 8080
++ENTRYPOINT ["tini", "--", "ethoz-entrypoint"]
++CMD ["frankenphp", "run", "--config", "/etc/frankenphp/Caddyfile"]
+diff --git a/README.md b/README.md
+index 1403e5e..ac00d4c 100644
+--- a/README.md
++++ b/README.md
+@@ -21,6 +21,7 @@ Pemisahan peran: pegawai memakai chat di aplikasi, admin/HC mengelola isi lewat
+ Lihat README di masing-masing folder. Ringkasnya:
+ - **Mobile:** `flutter create`, salin isi `mobile/` ke `lib/`, `flutter pub add http`, `flutter run`.
+ - **Backend:** ikuti `backend/IMPLEMENTATION.md`; salin `backend/.env.example` menjadi `.env` lalu isi `ANTHROPIC_API_KEY`.
++- **Online (Railway):** ikuti `DEPLOY-RAILWAY.md`. Satu layanan menyajikan backend, konsol admin, dan chat pegawai berbasis web (wajib login).
+ 
+ ## Catatan
+ 
+diff --git a/backend/.env.example b/backend/.env.example
+index 474058b..93769ae 100644
+--- a/backend/.env.example
++++ b/backend/.env.example
+@@ -137,3 +137,11 @@ OCR_LANG=ind+eng
+ # CHATBOT_LEMBUR_LIBUR=2
+ # CHATBOT_LEMBUR_MAKS_KERJA=3
+ # CHATBOT_LEMBUR_MAKS_LIBUR=8
++
++# Login pegawai (klien Flutter): umur token dari POST /api/login, dalam jam.
++# CHATBOT_TOKEN_TTL_HOURS=12
++
++# Admin pertama, dibuat otomatis saat kontainer Docker menyala bila akunnya
++# belum ada (lihat docker/entrypoint.sh). Kosongkan untuk pengembangan lokal.
++# CHATBOT_ADMIN_EMAIL=
++# CHATBOT_ADMIN_PASSWORD=
+diff --git a/backend/app/Console/Commands/ChatbotUser.php b/backend/app/Console/Commands/ChatbotUser.php
+new file mode 100644
+index 0000000..3e0a20e
+--- /dev/null
++++ b/backend/app/Console/Commands/ChatbotUser.php
+@@ -0,0 +1,153 @@
++<?php
++
++namespace App\Console\Commands;
++
++use App\Models\User;
++use Illuminate\Console\Command;
++use Illuminate\Support\Facades\Validator;
++use Illuminate\Support\Str;
++
++/**
++ * Buat atau perbarui satu akun pengguna Ethoz Chat.
++ *
++ * Selama login belum datang dari autentikasi Ethoz, akun pegawai dibuat di
++ * sini: di server lewat `railway ssh`, atau otomatis untuk admin pertama dari
++ * variabel CHATBOT_ADMIN_* saat kontainer menyala (docker/entrypoint.sh).
++ *
++ * Kata sandi tidak pernah diterima sebagai argumen biasa agar tidak tertinggal
++ * di riwayat shell: ditanyakan, dibaca dari variabel lingkungan
++ * (--password-env), atau dibuat acak (--generate) lalu ditampilkan sekali.
++ */
++class ChatbotUser extends Command
++{
++    protected $signature = 'chatbot:user
++        {email : Email akun, dipakai untuk login}
++        {--name= : Nama tampilan; wajib untuk akun baru}
++        {--role= : staff (bawaan akun baru), hr, atau admin}
++        {--password-env= : Ambil kata sandi dari variabel lingkungan ini}
++        {--generate : Buat kata sandi acak dan tampilkan sekali}
++        {--if-missing : Lewati bila akun sudah ada (aman dijalankan tiap kontainer menyala)}';
++
++    protected $description = 'Buat atau perbarui akun pengguna Ethoz Chat';
++
++    private const ROLES = ['staff', 'hr', 'admin'];
++
++    private const MIN_PASSWORD = 8;
++
++    public function handle(): int
++    {
++        $email = mb_strtolower(trim((string) $this->argument('email')));
++
++        if (Validator::make(['email' => $email], ['email' => 'required|email'])->fails()) {
++            $this->error("Email tidak sah: {$email}");
++
++            return self::FAILURE;
++        }
++
++        $user = User::where('email', $email)->first();
++
++        if ($user && $this->option('if-missing')) {
++            $this->line("Akun {$email} sudah ada, dilewati.");
++
++            return self::SUCCESS;
++        }
++
++        $role = $this->option('role');
++
++        if ($role !== null && ! in_array($role, self::ROLES, true)) {
++            $this->error('Peran harus salah satu dari: '.implode(', ', self::ROLES).'.');
++
++            return self::FAILURE;
++        }
++
++        $name = $this->option('name');
++
++        if (! $user && blank($name)) {
++            $this->error('Akun baru butuh --name.');
++
++            return self::FAILURE;
++        }
++
++        [$password, $generated] = $this->password($user === null);
++
++        if ($password === false) {
++            return self::FAILURE;
++        }
++
++        $attributes = array_filter([
++            'name' => $name,
++            'role' => $role,
++            'password' => $password,
++        ], fn ($value) => $value !== null && $value !== '');
++
++        if ($user) {
++            $user->update($attributes);
++
++            // Kata sandi diganti: token lama di perangkat mana pun ikut gugur.
++            if ($password !== null) {
++                $user->tokens()->delete();
++            }
++
++            $this->info("Akun diperbarui: {$user->email} (peran {$user->role}).");
++        } else {
++            $user = User::create($attributes + ['email' => $email, 'role' => 'staff']);
++            $this->info("Akun dibuat: {$user->email} (peran {$user->role}).");
++        }
++
++        if ($generated) {
++            $this->warn("Kata sandi: {$password}");
++            $this->line('Hanya tampil sekali ini. Sampaikan ke pemiliknya lewat kanal yang aman.');
++        }
++
++        return self::SUCCESS;
++    }
++
++    /**
++     * @return array{0: string|null|false, 1: bool} kata sandi (null = tidak
++     *     diubah, false = gagal) dan apakah kata sandi itu dibuat acak
++     */
++    private function password(bool $isNew): array
++    {
++        if ($variable = $this->option('password-env')) {
++            $value = getenv((string) $variable);
++
++            if ($value === false || $value === '') {
++                $this->error("Variabel lingkungan {$variable} kosong atau tidak ada.");
++
++                return [false, false];
++            }
++
++            return [$this->longEnough($value) ? $value : false, false];
++        }
++
++        if ($this->option('generate')) {
++            return [Str::password(16, symbols: false), true];
++        }
++
++        // Akun lama tanpa opsi kata sandi: kata sandinya tidak diubah.
++        if (! $isNew) {
++            return [null, false];
++        }
++
++        $value = (string) $this->secret('Kata sandi untuk akun baru (min. '.self::MIN_PASSWORD.' karakter)');
++
++        if ($value !== (string) $this->secret('Ulangi kata sandi')) {
++            $this->error('Kedua kata sandi tidak sama.');
++
++            return [false, false];
++        }
++
++        return [$this->longEnough($value) ? $value : false, false];
++    }
++
++    private function longEnough(string $password): bool
++    {
++        if (mb_strlen($password) >= self::MIN_PASSWORD) {
++            return true;
++        }
++
++        $this->error('Kata sandi minimal '.self::MIN_PASSWORD.' karakter.');
++
++        return false;
++    }
++}
+diff --git a/backend/app/Http/Controllers/Auth/ApiTokenController.php b/backend/app/Http/Controllers/Auth/ApiTokenController.php
+new file mode 100644
+index 0000000..6497a1a
+--- /dev/null
++++ b/backend/app/Http/Controllers/Auth/ApiTokenController.php
+@@ -0,0 +1,70 @@
++<?php
++
++namespace App\Http\Controllers\Auth;
++
++use App\Http\Controllers\Controller;
++use App\Models\User;
++use Illuminate\Http\JsonResponse;
++use Illuminate\Http\Request;
++use Illuminate\Http\Response;
++use Illuminate\Support\Facades\Hash;
++use Illuminate\Validation\ValidationException;
++use Laravel\Sanctum\PersonalAccessToken;
++
++/**
++ * Login pegawai untuk klien Ethoz Chat (Flutter mobile & web): email + kata
++ * sandi ditukar dengan token Sanctum yang punya masa berlaku.
++ *
++ * Sama seperti LoginController, ini pengganti sementara sampai login datang
++ * dari autentikasi Ethoz yang sudah ada. Kredensialnya sama dengan login web
++ * (email), jadi satu akun berlaku di konsol admin maupun aplikasi.
++ *
++ * Umur token dibatasi (chatbot.auth.token_ttl_hours) karena di klien web token
++ * tersimpan di peramban: token yang bocor tidak berlaku selamanya.
++ */
++class ApiTokenController extends Controller
++{
++    public function store(Request $request): JsonResponse
++    {
++        $data = $request->validate([
++            'email' => 'required|email',
++            'password' => 'required|string',
++            'device_name' => 'nullable|string|max:60',
++        ]);
++
++        $user = User::where('email', $data['email'])->first();
++
++        // Pesan yang sama untuk email tak terdaftar dan sandi salah, agar
++        // tidak membocorkan email mana yang punya akun.
++        if (! $user || ! Hash::check($data['password'], $user->password)) {
++            throw ValidationException::withMessages([
++                'email' => 'Email atau kata sandi tidak cocok.',
++            ]);
++        }
++
++        $hours = max(1, (int) config('chatbot.auth.token_ttl_hours', 12));
++        $token = $user->createToken(
++            $data['device_name'] ?? 'ethoz-chat',
++            ['*'],
++            now()->addHours($hours),
++        );
++
++        return response()->json([
++            'token' => $token->plainTextToken,
++            'expires_at' => $token->accessToken->expires_at?->toIso8601String(),
++            'user' => ['name' => $user->name, 'email' => $user->email],
++        ]);
++    }
++
++    public function destroy(Request $request): Response
++    {
++        $token = $request->user()->currentAccessToken();
++
++        // Permintaan bersesi cookie tidak punya baris token untuk dihapus.
++        if ($token instanceof PersonalAccessToken) {
++            $token->delete();
++        }
++
++        return response()->noContent();
++    }
++}
+diff --git a/backend/app/Providers/AppServiceProvider.php b/backend/app/Providers/AppServiceProvider.php
+index 63ad02d..7612433 100644
+--- a/backend/app/Providers/AppServiceProvider.php
++++ b/backend/app/Providers/AppServiceProvider.php
+@@ -2,7 +2,10 @@
+ 
+ namespace App\Providers;
+ 
++use Illuminate\Cache\RateLimiting\Limit;
++use Illuminate\Http\Request;
+ use Illuminate\Support\Facades\Gate;
++use Illuminate\Support\Facades\RateLimiter;
+ use Illuminate\Support\ServiceProvider;
+ 
+ class AppServiceProvider extends ServiceProvider
+@@ -21,5 +24,12 @@ public function register(): void
+     public function boot(): void
+     {
+         Gate::define('manage-chatbot', fn ($user) => in_array($user->role, ['hr', 'admin']));
++
++        // Login pegawai (POST /api/login): 5 percobaan per menit per email + IP.
++        // Kunci IP saja akan mengunci satu kantor sekaligus, karena pegawai di
++        // balik NAT kantor berbagi satu IP publik.
++        RateLimiter::for('api-login', fn (Request $request) => Limit::perMinute(5)->by(
++            mb_strtolower((string) $request->input('email')).'|'.$request->ip()
++        ));
+     }
+ }
+diff --git a/backend/bootstrap/app.php b/backend/bootstrap/app.php
+index 4b327d2..b85b472 100644
+--- a/backend/bootstrap/app.php
++++ b/backend/bootstrap/app.php
+@@ -13,7 +13,10 @@
+         health: '/up',
+     )
+     ->withMiddleware(function (Middleware $middleware): void {
+-        //
++        // Di Railway (dan hosting serupa) HTTPS diputus di proxy depan. Tanpa
++        // ini Laravel mengira permintaan datang lewat http: URL yang dibuat
++        // jadi http:// dan alamat IP untuk batas percobaan login keliru.
++        $middleware->trustProxies(at: '*');
+     })
+     ->withExceptions(function (Exceptions $exceptions): void {
+         $exceptions->shouldRenderJsonWhen(
+diff --git a/backend/config/chatbot.php b/backend/config/chatbot.php
+index b838bb8..5d8e9c6 100644
+--- a/backend/config/chatbot.php
++++ b/backend/config/chatbot.php
+@@ -29,6 +29,21 @@
+     |
+     */
+ 
++    /*
++    |--------------------------------------------------------------------------
++    | Login pegawai (klien Flutter)
++    |--------------------------------------------------------------------------
++    |
++    | Umur token dari POST /api/login, dalam jam. Di klien web token disimpan
++    | di peramban, jadi umurnya dibatasi: token yang bocor tidak berlaku
++    | selamanya. Setelah kedaluwarsa, pegawai cukup login lagi.
++    |
++    */
++
++    'auth' => [
++        'token_ttl_hours' => (int) env('CHATBOT_TOKEN_TTL_HOURS', 12),
++    ],
++
+     /*
+     |--------------------------------------------------------------------------
+     | Simulasi perhitungan
+diff --git a/backend/routes/api.php b/backend/routes/api.php
+index 6d60b8e..c996a6b 100644
+--- a/backend/routes/api.php
++++ b/backend/routes/api.php
+@@ -1,5 +1,6 @@
+ <?php
+ 
++use App\Http\Controllers\Auth\ApiTokenController;
+ use Illuminate\Http\Request;
+ use Illuminate\Support\Facades\Route;
+ 
+@@ -7,5 +8,17 @@
+     return $request->user();
+ })->middleware('auth:sanctum');
+ 
++// Login pegawai untuk klien Flutter (mobile & web): email + kata sandi →
++// token Sanctum berumur terbatas. Batas percobaan dihitung per email + IP
++// (lihat AppServiceProvider), agar kantor yang berbagi satu IP publik tidak
++// saling mengunci.
++Route::post('/login', [ApiTokenController::class, 'store'])
++    ->middleware('throttle:api-login')
++    ->name('api.login');
++
++Route::post('/logout', [ApiTokenController::class, 'destroy'])
++    ->middleware('auth:sanctum')
++    ->name('api.logout');
++
+ // Chatbot untuk aplikasi mobile — Authorization: Bearer <token Sanctum>.
+ Route::middleware('auth:sanctum')->name('api.')->group(base_path('routes/chatbot.php'));
+diff --git a/backend/routes/web.php b/backend/routes/web.php
+index 6f82f3e..f049735 100644
+--- a/backend/routes/web.php
++++ b/backend/routes/web.php
+@@ -3,10 +3,14 @@
+ use App\Http\Controllers\Auth\LoginController;
+ use Illuminate\Support\Facades\Route;
+ 
+-// Halaman depan langsung menuju konsol admin. Dibuat sebagai redirect, bukan
+-// view() langsung: dengan redirect, middleware auth + gate 'manage-chatbot'
+-// pada /admin/chatbot tetap berlaku, dan tamu diarahkan ke halaman login.
+-Route::redirect('/', '/admin/chatbot');
++// Halaman depan: klien chat pegawai (Flutter web di /app/) bila build-nya ikut
++// terpasang — lihat Dockerfile. Tanpa build itu (mis. pengembangan lokal),
++// menuju konsol admin seperti sebelumnya. Dibuat sebagai redirect, bukan
++// view() langsung: middleware auth + gate 'manage-chatbot' pada /admin/chatbot
++// tetap berlaku, dan tamu diarahkan ke halaman login.
++Route::get('/', fn () => redirect(
++    is_file(public_path('app/index.html')) ? '/app/' : route('admin.chatbot')
++));
+ 
+ // Login sesi — pengganti sementara agar backend mandiri ini bisa dipakai.
+ // Di produksi, sesi datang dari autentikasi Ethoz yang sudah ada.
+diff --git a/backend/tests/Feature/ApiLoginTest.php b/backend/tests/Feature/ApiLoginTest.php
+new file mode 100644
+index 0000000..4e27d46
+--- /dev/null
++++ b/backend/tests/Feature/ApiLoginTest.php
+@@ -0,0 +1,161 @@
++<?php
++
++namespace Tests\Feature;
++
++use App\Models\User;
++use Illuminate\Foundation\Testing\RefreshDatabase;
++use Tests\TestCase;
++
++/**
++ * Login pegawai lewat API (POST /api/login) dan akun dari chatbot:user.
++ *
++ * Yang dijaga: token hanya terbit untuk kredensial yang benar, punya masa
++ * berlaku, gugur saat logout atau saat kata sandi diganti, dan kata sandi
++ * akun baru tidak pernah tersimpan polos.
++ */
++class ApiLoginTest extends TestCase
++{
++    use RefreshDatabase;
++
++    protected function pegawai(): User
++    {
++        return User::factory()->create([
++            'email' => 'dewi@contoh.co.id',
++            'password' => 'rahasia-123',
++        ]);
++    }
++
++    public function test_kredensial_benar_menerbitkan_token_yang_berlaku(): void
++    {
++        $this->pegawai();
++
++        $res = $this->postJson('/api/login', [
++            'email' => 'dewi@contoh.co.id',
++            'password' => 'rahasia-123',
++        ])->assertOk()->assertJsonPath('user.email', 'dewi@contoh.co.id');
++
++        $this->assertNotNull($res->json('expires_at'));
++
++        $this->withToken($res->json('token'))
++            ->getJson('/api/user')
++            ->assertOk()
++            ->assertJsonPath('email', 'dewi@contoh.co.id');
++    }
++
++    public function test_kata_sandi_salah_ditolak_tanpa_token(): void
++    {
++        $this->pegawai();
++
++        $this->postJson('/api/login', [
++            'email' => 'dewi@contoh.co.id',
++            'password' => 'salah',
++        ])->assertUnprocessable()->assertJsonValidationErrors('email');
++
++        $this->assertDatabaseCount('personal_access_tokens', 0);
++    }
++
++    public function test_token_kedaluwarsa_ditolak(): void
++    {
++        config(['chatbot.auth.token_ttl_hours' => 1]);
++        $this->pegawai();
++
++        $token = $this->postJson('/api/login', [
++            'email' => 'dewi@contoh.co.id',
++            'password' => 'rahasia-123',
++        ])->json('token');
++
++        $this->travel(2)->hours();
++
++        $this->withToken($token)->getJson('/api/user')->assertUnauthorized();
++    }
++
++    public function test_logout_mencabut_token(): void
++    {
++        $this->pegawai();
++
++        $token = $this->postJson('/api/login', [
++            'email' => 'dewi@contoh.co.id',
++            'password' => 'rahasia-123',
++        ])->json('token');
++
++        $this->withToken($token)->postJson('/api/logout')->assertNoContent();
++
++        $this->assertDatabaseCount('personal_access_tokens', 0);
++    }
++
++    public function test_percobaan_berulang_dibatasi(): void
++    {
++        $this->pegawai();
++
++        foreach (range(1, 5) as $_) {
++            $this->postJson('/api/login', ['email' => 'dewi@contoh.co.id', 'password' => 'salah'])
++                ->assertUnprocessable();
++        }
++
++        $this->postJson('/api/login', ['email' => 'dewi@contoh.co.id', 'password' => 'rahasia-123'])
++            ->assertTooManyRequests();
++    }
++
++    public function test_perintah_membuat_akun_dengan_kata_sandi_acak(): void
++    {
++        $this->artisan('chatbot:user', [
++            'email' => 'Budi@Contoh.co.id',
++            '--name' => 'Budi',
++            '--generate' => true,
++        ])->assertSuccessful();
++
++        $user = User::where('email', 'budi@contoh.co.id')->firstOrFail();
++
++        $this->assertSame('staff', $user->role);
++        $this->assertNotSame('', (string) $user->password);
++        $this->assertStringStartsWith('$', (string) $user->password);
++    }
++
++    public function test_if_missing_tidak_menimpa_akun_yang_ada(): void
++    {
++        $user = $this->pegawai();
++        $hashLama = $user->password;
++
++        putenv('ETHOZ_TEST_PASSWORD=kata-sandi-baru');
++
++        try {
++            $this->artisan('chatbot:user', [
++                'email' => 'dewi@contoh.co.id',
++                '--role' => 'admin',
++                '--password-env' => 'ETHOZ_TEST_PASSWORD',
++                '--if-missing' => true,
++            ])->assertSuccessful();
++        } finally {
++            putenv('ETHOZ_TEST_PASSWORD');
++        }
++
++        $user->refresh();
++        $this->assertSame('staff', $user->role);
++        $this->assertSame($hashLama, $user->password);
++    }
++
++    public function test_ganti_kata_sandi_menggugurkan_token_lama(): void
++    {
++        $user = $this->pegawai();
++        $user->createToken('lama');
++
++        $this->artisan('chatbot:user', [
++            'email' => 'dewi@contoh.co.id',
++            '--generate' => true,
++        ])->assertSuccessful();
++
++        $this->assertDatabaseCount('personal_access_tokens', 0);
++    }
++
++    public function test_peran_tidak_dikenal_ditolak(): void
++    {
++        $this->artisan('chatbot:user', [
++            'email' => 'baru@contoh.co.id',
++            '--name' => 'Baru',
++            '--role' => 'superadmin',
++            '--generate' => true,
++        ])->assertFailed();
++
++        $this->assertDatabaseMissing('users', ['email' => 'baru@contoh.co.id']);
++    }
++}
+diff --git a/docker/Caddyfile b/docker/Caddyfile
+new file mode 100644
+index 0000000..4561a5f
+--- /dev/null
++++ b/docker/Caddyfile
+@@ -0,0 +1,26 @@
++# FrankenPHP untuk Ethoz Chat.
++#
++# HTTPS diputus Railway di depan; kontainer cukup melayani HTTP biasa di
++# $PORT. Sengaja tanpa `encode` (kompresi): kompresi menahan potongan jawaban
++# yang mengalir (SSE) sampai buffer-nya penuh, sehingga jawaban tidak lagi
++# muncul kata demi kata.
++{
++	frankenphp
++	auto_https off
++}
++
++:{$PORT:8080} {
++	root * /var/www/html/public
++
++	# Klien Flutter web pegawai.
++	redir /app /app/ 308
++	handle /app/* {
++		try_files {path} /app/index.html
++		file_server
++	}
++
++	# Selain itu: Laravel (konsol admin, API, health check /up).
++	handle {
++		php_server
++	}
++}
+diff --git a/docker/entrypoint.sh b/docker/entrypoint.sh
+new file mode 100644
+index 0000000..6fcdd8d
+--- /dev/null
++++ b/docker/entrypoint.sh
+@@ -0,0 +1,40 @@
++#!/bin/sh
++# Disiapkan setiap kali kontainer menyala, sebelum server menerima permintaan.
++set -eu
++
++cd /var/www/html
++
++if [ -z "${APP_KEY:-}" ]; then
++  echo "APP_KEY belum diisi. Buat dengan 'php artisan key:generate --show', lalu isi di Railway > Variables." >&2
++  exit 1
++fi
++
++# Database Railway kadang baru siap beberapa detik setelah kontainer menyala.
++attempt=1
++until php artisan migrate --force; do
++  if [ "$attempt" -ge 10 ]; then
++    echo "Migrasi gagal setelah $attempt percobaan. Periksa variabel DB_*." >&2
++    exit 1
++  fi
++  echo "Database belum siap, mencoba lagi dalam 5 detik ($attempt/10)..."
++  attempt=$((attempt + 1))
++  sleep 5
++done
++
++# Cache konfigurasi, rute, view, dan event untuk produksi.
++php artisan optimize
++
++# Admin pertama dari variabel lingkungan. Dengan --if-missing, akun yang sudah
++# ada (termasuk yang kata sandinya sudah diganti) tidak disentuh.
++if [ -n "${CHATBOT_ADMIN_EMAIL:-}" ] && [ -n "${CHATBOT_ADMIN_PASSWORD:-}" ]; then
++  php artisan chatbot:user "$CHATBOT_ADMIN_EMAIL" \
++    --name="${CHATBOT_ADMIN_NAME:-Admin Ethoz Chat}" \
++    --role=admin \
++    --password-env=CHATBOT_ADMIN_PASSWORD \
++    --if-missing
++fi
++
++# Penjadwal Laravel (sapu harian dokumen kedaluwarsa) di latar.
++php artisan schedule:work &
++
++exec "$@"
+diff --git a/docker/php.ini b/docker/php.ini
+new file mode 100644
+index 0000000..8df83b0
+--- /dev/null
++++ b/docker/php.ini
+@@ -0,0 +1,14 @@
++; Pengaturan PHP untuk Ethoz Chat di kontainer.
++
++memory_limit = 512M
++
++; Unggahan dokumen sampai 50 MB (CHATBOT_UPLOAD_MAX_KB = 51200).
++upload_max_filesize = 50M
++post_max_size = 55M
++
++max_execution_time = 120
++
++; Jawaban yang mengalir (SSE) harus terkirim per potong, bukan ditahan.
++output_buffering = 0
++
++expose_php = Off
+diff --git a/ethoz-chat-deploy-railway.patch b/ethoz-chat-deploy-railway.patch
+deleted file mode 100644
+index 808e884..0000000
+--- a/ethoz-chat-deploy-railway.patch
++++ /dev/null
+@@ -1,1494 +0,0 @@
+-From 10141b563bc3c20773574cd805d1f69c2ed4fc02 Mon Sep 17 00:00:00 2001
+-From: Claude <noreply@anthropic.com>
+-Date: Tue, 8 Dec 2026 04:31:09 +0000
+-Subject: [PATCH] Siapkan deploy Railway dengan login pegawai
+-
+-- Backend: POST /api/login dan /api/logout (token Sanctum berumur terbatas,
+-  dibatasi 5 percobaan/menit per email+IP), perintah chatbot:user untuk
+-  membuat akun, trust proxy untuk HTTPS di balik proxy Railway, dan halaman
+-  depan dialihkan ke chat pegawai bila build Flutter web terpasang.
+-- Flutter: layar login, sesi tersimpan di perangkat, tombol Keluar, kembali
+-  ke login saat token ditolak (401), dan mode same-origin untuk build web.
+-  Token pengembangan yang tertanam di kode dihapus.
+-- Deploy: Dockerfile tiga tahap (Flutter web, aset Vite, Laravel di
+-  FrankenPHP), entrypoint (migrasi, cache, admin pertama, penjadwal), dan
+-  panduan DEPLOY-RAILWAY.md.
+-
+-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+-Claude-Session: https://claude.ai/code/session_01F2sVWvG6psw79CmZXHntEM
+----
+- .dockerignore                                 |  26 +++
+- DEPLOY-RAILWAY.md                             | 145 +++++++++++++
+- Dockerfile                                    |  84 ++++++++
+- README.md                                     |   1 +
+- backend/.env.example                          |   8 +
+- backend/app/Console/Commands/ChatbotUser.php  | 157 +++++++++++++++
+- .../Controllers/Auth/ApiTokenController.php   |  70 +++++++
+- backend/app/Providers/AppServiceProvider.php  |  10 +
+- backend/bootstrap/app.php                     |   5 +-
+- backend/config/chatbot.php                    |  15 ++
+- backend/routes/api.php                        |  13 ++
+- backend/routes/web.php                        |  12 +-
+- backend/tests/Feature/ApiLoginTest.php        | 161 +++++++++++++++
+- docker/Caddyfile                              |  26 +++
+- docker/entrypoint.sh                          |  40 ++++
+- docker/php.ini                                |  14 ++
+- mobile/ethoz_chat/lib/auth.dart               | 151 ++++++++++++++
+- mobile/ethoz_chat/lib/ethoz_chatbot.dart      |  37 +++-
+- mobile/ethoz_chat/lib/login_screen.dart       | 190 ++++++++++++++++++
+- mobile/ethoz_chat/lib/main.dart               |  32 ++-
+- mobile/ethoz_chat/pubspec.yaml                |   2 +
+- 21 files changed, 1179 insertions(+), 20 deletions(-)
+- create mode 100644 .dockerignore
+- create mode 100644 DEPLOY-RAILWAY.md
+- create mode 100644 Dockerfile
+- create mode 100644 backend/app/Console/Commands/ChatbotUser.php
+- create mode 100644 backend/app/Http/Controllers/Auth/ApiTokenController.php
+- create mode 100644 backend/tests/Feature/ApiLoginTest.php
+- create mode 100644 docker/Caddyfile
+- create mode 100644 docker/entrypoint.sh
+- create mode 100644 docker/php.ini
+- create mode 100644 mobile/ethoz_chat/lib/auth.dart
+- create mode 100644 mobile/ethoz_chat/lib/login_screen.dart
+-
+-diff --git a/.dockerignore b/.dockerignore
+-new file mode 100644
+-index 0000000..9025727
+---- /dev/null
+-+++ b/.dockerignore
+-@@ -0,0 +1,26 @@
+-+# Tidak ikut ke image: rahasia lokal, hasil build lokal, dan berkas yang
+-+# tidak dipakai saat runtime.
+-+.git
+-+**/.env
+-+**/.env.*
+-+!**/.env.example
+-+
+-+backend/vendor
+-+backend/node_modules
+-+backend/public/build
+-+backend/public/app
+-+backend/storage/logs/*
+-+backend/storage/framework/cache/*
+-+backend/storage/framework/sessions/*
+-+backend/storage/framework/views/*
+-+backend/database/*.sqlite
+-+
+-+mobile/ethoz_chat/build
+-+mobile/ethoz_chat/.dart_tool
+-+mobile/ethoz_chat/android
+-+mobile/ethoz_chat/ios
+-+mobile/ethoz_chat/linux
+-+mobile/ethoz_chat/macos
+-+mobile/ethoz_chat/windows
+-+
+-+web-prototype
+-diff --git a/DEPLOY-RAILWAY.md b/DEPLOY-RAILWAY.md
+-new file mode 100644
+-index 0000000..6022b8e
+---- /dev/null
+-+++ b/DEPLOY-RAILWAY.md
+-@@ -0,0 +1,145 @@
+-+# Deploy Ethoz Chat ke Railway
+-+
+-+Hasilnya satu layanan Railway (plus database MySQL) yang menyajikan:
+-+
+-+| Alamat | Isi |
+-+|---|---|
+-+| `https://<domain>/` | dialihkan ke chat pegawai |
+-+| `https://<domain>/app/` | chat pegawai (Flutter web), **wajib login** |
+-+| `https://<domain>/admin/chatbot` | konsol admin (peran `hr` / `admin`) |
+-+| `https://<domain>/up` | health check |
+-+
+-+Railway membangun semuanya dari `Dockerfile` di akar repo: klien Flutter web, aset konsol admin, lalu Laravel di FrankenPHP. Tidak perlu membangun apa pun di komputermu.
+-+
+-+---
+-+
+-+## Sebelum mulai
+-+
+-+1. **Cabut token yang pernah ter-commit.** Repo ini publik, dan riwayat git-nya memuat dua token Sanctum lama. Di database lokal:
+-+   ```
+-+   php artisan tinker
+-+   >>> \Laravel\Sanctum\PersonalAccessToken::whereIn('id', [3, 4])->delete();
+-+   ```
+-+   Kalau nanti kamu memindahkan database lokal ke Railway, kosongkan dulu tabel `personal_access_tokens`.
+-+2. **Aktifkan billing Anthropic** dan pasang batas pemakaian di console. Setiap pertanyaan pegawai memakai kredit Anthropic.
+-+3. **Pastikan perusahaan setuju** dokumen internal (pedoman, jobdesc) disimpan di server pihak ketiga.
+-+
+-+---
+-+
+-+## Langkah 1 — Buat proyek dari repo
+-+
+-+1. Buka railway.com → **New Project** → **Deploy from GitHub repo** → pilih `mrR0B0T-dev/ethoz-chat`.
+-+2. Railway menemukan `Dockerfile` di akar repo dan memakainya. Build pertama butuh sekitar 5–10 menit.
+-+3. Deploy pertama akan **gagal** dengan pesan `APP_KEY belum diisi`. Itu wajar — variabelnya diisi di langkah 3.
+-+
+-+## Langkah 2 — Tambah database
+-+
+-+Di kanvas proyek: **+ New** → **Database** → **MySQL**. Biarkan namanya `MySQL`, karena variabel di langkah 3 merujuk nama itu.
+-+
+-+## Langkah 3 — Isi variabel
+-+
+-+Buat `APP_KEY` di komputermu, dari folder `backend`:
+-+```
+-+php artisan key:generate --show
+-+```
+-+
+-+Lalu di layanan Ethoz Chat → **Variables** → **Raw Editor**, tempel dan lengkapi:
+-+
+-+```env
+-+APP_NAME="Ethoz Chat"
+-+APP_KEY=base64:...hasil-perintah-di-atas...
+-+APP_URL=https://isi-setelah-langkah-4.up.railway.app
+-+
+-+DB_CONNECTION=mysql
+-+DB_HOST=${{MySQL.MYSQLHOST}}
+-+DB_PORT=${{MySQL.MYSQLPORT}}
+-+DB_DATABASE=${{MySQL.MYSQLDATABASE}}
+-+DB_USERNAME=${{MySQL.MYSQLUSER}}
+-+DB_PASSWORD=${{MySQL.MYSQLPASSWORD}}
+-+
+-+SESSION_DRIVER=database
+-+SESSION_SECURE_COOKIE=true
+-+CACHE_STORE=database
+-+QUEUE_CONNECTION=database
+-+
+-+ANTHROPIC_API_KEY=sk-ant-...
+-+ANTHROPIC_MODEL=...sama seperti di .env lokal...
+-+
+-+CHATBOT_ADMIN_EMAIL=email-admin@perusahaan.co.id
+-+CHATBOT_ADMIN_PASSWORD=kata-sandi-kuat-minimal-8-karakter
+-+```
+-+
+-+Catatan:
+-+- `APP_ENV=production`, `APP_DEBUG=false`, dan `LOG_CHANNEL=stderr` sudah diatur di image. **Jangan pernah** mengisi `APP_DEBUG=true` di sini: halaman galatnya akan menampilkan variabel server, termasuk `ANTHROPIC_API_KEY`.
+-+- Variabel `ANTHROPIC_*` dan `CHATBOT_*` lain yang kamu pakai di `.env` lokal (mis. `ANTHROPIC_REWRITE_MODEL`, `CHATBOT_BUDGET_ALERT_EMAILS`) ikut disalin ke sini.
+-+- `CHATBOT_TOKEN_TTL_HOURS` (bawaan 12) mengatur berapa jam pegawai tetap login sebelum diminta masuk lagi.
+-+
+-+## Langkah 4 — Domain dan health check
+-+
+-+1. Layanan Ethoz Chat → **Settings** → **Networking** → **Generate Domain**. Bila ditanya port, isi `8080`.
+-+2. Salin domainnya ke variabel `APP_URL` (dengan `https://`).
+-+3. **Settings** → **Deploy** → **Healthcheck Path**: `/up`.
+-+4. Railway men-deploy ulang otomatis setelah variabel berubah. Tunggu sampai statusnya **Active**.
+-+
+-+## Langkah 5 — Akun
+-+
+-+**Admin pertama** dibuat otomatis dari `CHATBOT_ADMIN_EMAIL` dan `CHATBOT_ADMIN_PASSWORD`. Setelah berhasil login sekali, hapus `CHATBOT_ADMIN_PASSWORD` dari Variables — tidak dipakai lagi, dan rahasia sebaiknya tidak tersimpan lebih lama dari perlu.
+-+
+-+**Akun pegawai** dibuat dari dalam server lewat Railway CLI. Pasang CLI-nya, lalu dari folder repo:
+-+```
+-+railway login
+-+railway link
+-+railway ssh
+-+```
+-+Pertama kali, CLI meminta kamu mendaftarkan kunci SSH; ikuti petunjuknya. Di dalam shell server:
+-+```
+-+cd /var/www/html
+-+php artisan chatbot:user dewi@perusahaan.co.id --name="Dewi Lestari" --generate
+-+```
+-+Kata sandi acak tampil sekali; sampaikan ke pegawainya lewat kanal yang aman. Opsi lain:
+-+
+-+| Opsi | Kegunaan |
+-+|---|---|
+-+| `--role=hr` atau `--role=admin` | akses konsol admin (bawaan `staff`) |
+-+| `--nip=...` `--unit="Finance & Accounting"` | NIP dan unit kerja, untuk atribusi biaya per unit |
+-+| tanpa `--generate` | kata sandi ditanyakan, tidak ditampilkan |
+-+
+-+Lupa kata sandi: jalankan perintah yang sama dengan `--generate`. Token lama pegawai itu ikut dicabut.
+-+
+-+> **Jangan** menjalankan `php artisan db:seed` di server. Seeder bawaan membuat akun contoh dengan kata sandi `password`.
+-+
+-+## Langkah 6 — Isi basis pengetahuan
+-+
+-+Database di Railway masih kosong; isi basis pengetahuan lokal tidak ikut pindah. Login di `/admin/chatbot`, lalu unggah dokumen seperti biasa.
+-+
+-+## Langkah 7 — Periksa
+-+
+-+1. `https://<domain>/up` → halaman hijau "Application up".
+-+2. `https://<domain>/` → beralih ke `/app/` dan menampilkan layar login.
+-+3. Login dengan akun pegawai → ajukan pertanyaan → jawaban muncul kata demi kata.
+-+4. Tombol **Keluar** di kepala layar → kembali ke layar login.
+-+5. `https://<domain>/admin/chatbot` → login admin → konsol terbuka.
+-+
+-+---
+-+
+-+## Bila ada masalah
+-+
+-+Semua log ada di layanan Ethoz Chat → **Deployments** → **View Logs**.
+-+
+-+| Gejala | Penyebab biasa |
+-+|---|---|
+-+| `APP_KEY belum diisi` | Variabel `APP_KEY` kosong. |
+-+| `Migrasi gagal setelah 10 percobaan` | Variabel `DB_*` salah, atau database belum bernama `MySQL`. |
+-+| Build gagal di tahap Flutter | Versi Flutter tak cocok dengan kode. Tambahkan variabel `FLUTTER_VERSION` berisi versi dari `flutter --version` di komputermu (mis. `3.44.8`), lalu deploy ulang. |
+-+| Layar login: "Tidak dapat terhubung ke server" | Deploy belum **Active**, atau domain baru saja dibuat. |
+-+| Jawaban "asisten sedang sibuk" | Masalah di sisi Anthropic: kunci salah, kredit habis, atau batas pemakaian tercapai. |
+-+
+-+## Yang perlu diketahui
+-+
+-+- **Penjadwal** (sapu dokumen kedaluwarsa, rollup dan rekonsiliasi biaya) berjalan di dalam kontainer yang sama.
+-+- **Berkas unggahan** hanya disimpan sementara selama diproses; yang disimpan permanen adalah teksnya, di MySQL. Hindari deploy ulang saat dokumen besar sedang diproses.
+-+- **Aplikasi mobile** memakai backend yang sama. Bangun dengan alamat server ini:
+-+  ```
+-+  flutter build apk --dart-define=ETHOZ_BASE_URL=https://<domain>
+-+  ```
+-+- **Login** di sini adalah pengganti sementara. Saat Ethoz Chat disatukan dengan aplikasi Ethoz, login diambil alih autentikasi Ethoz dan akun tidak perlu dibuat manual lagi.
+-diff --git a/Dockerfile b/Dockerfile
+-new file mode 100644
+-index 0000000..acc4277
+---- /dev/null
+-+++ b/Dockerfile
+-@@ -0,0 +1,84 @@
+-+# syntax=docker/dockerfile:1
+-+#
+-+# Ethoz Chat — satu image berisi backend Laravel, konsol admin, dan klien
+-+# Flutter web pegawai (disajikan di /app/). Railway membangunnya otomatis dari
+-+# berkas ini; langkah lengkapnya ada di DEPLOY-RAILWAY.md.
+-+#
+-+# Uji di komputer sendiri (opsional):
+-+#   docker build -t ethoz-chat .
+-+#   docker run --rm -p 8080:8080 --env-file backend/.env ethoz-chat
+-+
+-+# Versi Flutter untuk membangun klien web. Samakan dengan `flutter --version`
+-+# di komputermu bila ingin hasil yang persis sama (minimal yang membawa
+-+# Dart 3.12.2, sesuai pubspec.yaml).
+-+ARG FLUTTER_VERSION=3.50.2
+-+
+-+# ── 1. Klien Flutter web pegawai ────────────────────────────────────────────
+-+FROM debian:bookworm-slim AS flutter
+-+ARG FLUTTER_VERSION
+-+RUN apt-get update \
+-+ && apt-get install -y --no-install-recommends ca-certificates curl git unzip xz-utils \
+-+ && rm -rf /var/lib/apt/lists/*
+-+# Langsung dari repositori resmi Flutter, dikloning per TAG (bukan cabang):
+-+# kloning dangkal per cabang membuat versi Flutter terbaca "0.0.0-unknown"
+-+# dan pemeriksaan versi SDK di `pub get` gagal.
+-+RUN git clone --depth 1 --branch "${FLUTTER_VERSION}" https://github.com/flutter/flutter.git /opt/flutter
+-+ENV PATH="/opt/flutter/bin:${PATH}"
+-+RUN flutter precache --web
+-+WORKDIR /src
+-+COPY mobile/ethoz_chat/ ./
+-+# ETHOZ_SAME_ORIGIN: aplikasi memanggil API di domain yang sama dengan
+-+# halamannya, jadi tidak ada alamat server yang tertanam dan tidak perlu CORS.
+-+RUN flutter pub get \
+-+ && flutter build web --release --base-href /app/ --dart-define=ETHOZ_SAME_ORIGIN=true
+-+
+-+# ── 2. Aset konsol admin (Vite + Tailwind) ──────────────────────────────────
+-+FROM node:22-bookworm-slim AS assets
+-+WORKDIR /src
+-+COPY backend/package.json backend/package-lock.json backend/.npmrc ./
+-+RUN npm ci
+-+COPY backend/ ./
+-+RUN npm run build
+-+
+-+# ── 3. Runtime: Laravel di FrankenPHP ───────────────────────────────────────
+-+FROM dunglas/frankenphp:1-php8.4-bookworm
+-+
+-+# Ekstensi PHP: pdo_mysql (MySQL Railway), bcmath (perhitungan biaya), zip
+-+# (membaca DOCX), pcntl (queue:work), opcache.
+-+# Paket sistem: tesseract + poppler untuk OCR PDF hasil pindai, dan tini
+-+# sebagai init agar proses latar (penjadwal, pekerja antrean) dirapikan.
+-+RUN install-php-extensions pdo_mysql bcmath zip pcntl opcache \
+-+ && apt-get update \
+-+ && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-ind poppler-utils tini \
+-+ && rm -rf /var/lib/apt/lists/*
+-+
+-+COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
+-+
+-+WORKDIR /var/www/html
+-+
+-+# Dependensi lebih dulu: lapisan ini tetap tersimpan selama composer.lock
+-+# tidak berubah, jadi build berikutnya lebih cepat.
+-+COPY backend/composer.json backend/composer.lock ./
+-+RUN composer install --no-dev --no-interaction --no-progress --prefer-dist --no-scripts --no-autoloader
+-+
+-+COPY backend/ ./
+-+COPY --from=assets /src/public/build ./public/build
+-+COPY --from=flutter /src/build/web ./public/app
+-+
+-+RUN composer dump-autoload --optimize --no-dev --no-interaction \
+-+ && mkdir -p storage/app/private storage/framework/cache/data storage/framework/sessions \
+-+             storage/framework/views storage/logs bootstrap/cache
+-+
+-+COPY docker/php.ini /usr/local/etc/php/conf.d/zz-ethoz.ini
+-+COPY docker/Caddyfile /etc/frankenphp/Caddyfile
+-+COPY docker/entrypoint.sh /usr/local/bin/ethoz-entrypoint
+-+RUN chmod +x /usr/local/bin/ethoz-entrypoint
+-+
+-+ENV APP_ENV=production \
+-+    APP_DEBUG=false \
+-+    LOG_CHANNEL=stderr \
+-+    PORT=8080
+-+
+-+EXPOSE 8080
+-+ENTRYPOINT ["tini", "--", "ethoz-entrypoint"]
+-+CMD ["frankenphp", "run", "--config", "/etc/frankenphp/Caddyfile"]
+-diff --git a/README.md b/README.md
+-index 1403e5e..ac00d4c 100644
+---- a/README.md
+-+++ b/README.md
+-@@ -21,6 +21,7 @@ Pemisahan peran: pegawai memakai chat di aplikasi, admin/HC mengelola isi lewat
+- Lihat README di masing-masing folder. Ringkasnya:
+- - **Mobile:** `flutter create`, salin isi `mobile/` ke `lib/`, `flutter pub add http`, `flutter run`.
+- - **Backend:** ikuti `backend/IMPLEMENTATION.md`; salin `backend/.env.example` menjadi `.env` lalu isi `ANTHROPIC_API_KEY`.
+-+- **Online (Railway):** ikuti `DEPLOY-RAILWAY.md`. Satu layanan menyajikan backend, konsol admin, dan chat pegawai berbasis web (wajib login).
+- 
+- ## Catatan
+- 
+-diff --git a/backend/.env.example b/backend/.env.example
+-index 7f99563..253a893 100644
+---- a/backend/.env.example
+-+++ b/backend/.env.example
+-@@ -157,3 +157,11 @@ OCR_LANG=ind+eng
+- # CHATBOT_LEMBUR_LIBUR=2
+- # CHATBOT_LEMBUR_MAKS_KERJA=3
+- # CHATBOT_LEMBUR_MAKS_LIBUR=8
+-+
+-+# Login pegawai (klien Flutter): umur token dari POST /api/login, dalam jam.
+-+# CHATBOT_TOKEN_TTL_HOURS=12
+-+
+-+# Admin pertama, dibuat otomatis saat kontainer Docker menyala bila akunnya
+-+# belum ada (lihat docker/entrypoint.sh). Kosongkan untuk pengembangan lokal.
+-+# CHATBOT_ADMIN_EMAIL=
+-+# CHATBOT_ADMIN_PASSWORD=
+-diff --git a/backend/app/Console/Commands/ChatbotUser.php b/backend/app/Console/Commands/ChatbotUser.php
+-new file mode 100644
+-index 0000000..08ea758
+---- /dev/null
+-+++ b/backend/app/Console/Commands/ChatbotUser.php
+-@@ -0,0 +1,157 @@
+-+<?php
+-+
+-+namespace App\Console\Commands;
+-+
+-+use App\Models\User;
+-+use Illuminate\Console\Command;
+-+use Illuminate\Support\Facades\Validator;
+-+use Illuminate\Support\Str;
+-+
+-+/**
+-+ * Buat atau perbarui satu akun pengguna Ethoz Chat.
+-+ *
+-+ * Selama login belum datang dari autentikasi Ethoz, akun pegawai dibuat di
+-+ * sini: di server lewat `railway ssh`, atau otomatis untuk admin pertama dari
+-+ * variabel CHATBOT_ADMIN_* saat kontainer menyala (docker/entrypoint.sh).
+-+ *
+-+ * Kata sandi tidak pernah diterima sebagai argumen biasa agar tidak tertinggal
+-+ * di riwayat shell: ditanyakan, dibaca dari variabel lingkungan
+-+ * (--password-env), atau dibuat acak (--generate) lalu ditampilkan sekali.
+-+ */
+-+class ChatbotUser extends Command
+-+{
+-+    protected $signature = 'chatbot:user
+-+        {email : Email akun, dipakai untuk login}
+-+        {--name= : Nama tampilan; wajib untuk akun baru}
+-+        {--role= : staff (bawaan akun baru), hr, atau admin}
+-+        {--nip= : NIP HCMS}
+-+        {--unit= : Unit kerja, untuk atribusi biaya}
+-+        {--password-env= : Ambil kata sandi dari variabel lingkungan ini}
+-+        {--generate : Buat kata sandi acak dan tampilkan sekali}
+-+        {--if-missing : Lewati bila akun sudah ada (aman dijalankan tiap kontainer menyala)}';
+-+
+-+    protected $description = 'Buat atau perbarui akun pengguna Ethoz Chat';
+-+
+-+    private const ROLES = ['staff', 'hr', 'admin'];
+-+
+-+    private const MIN_PASSWORD = 8;
+-+
+-+    public function handle(): int
+-+    {
+-+        $email = mb_strtolower(trim((string) $this->argument('email')));
+-+
+-+        if (Validator::make(['email' => $email], ['email' => 'required|email'])->fails()) {
+-+            $this->error("Email tidak sah: {$email}");
+-+
+-+            return self::FAILURE;
+-+        }
+-+
+-+        $user = User::where('email', $email)->first();
+-+
+-+        if ($user && $this->option('if-missing')) {
+-+            $this->line("Akun {$email} sudah ada, dilewati.");
+-+
+-+            return self::SUCCESS;
+-+        }
+-+
+-+        $role = $this->option('role');
+-+
+-+        if ($role !== null && ! in_array($role, self::ROLES, true)) {
+-+            $this->error('Peran harus salah satu dari: '.implode(', ', self::ROLES).'.');
+-+
+-+            return self::FAILURE;
+-+        }
+-+
+-+        $name = $this->option('name');
+-+
+-+        if (! $user && blank($name)) {
+-+            $this->error('Akun baru butuh --name.');
+-+
+-+            return self::FAILURE;
+-+        }
+-+
+-+        [$password, $generated] = $this->password($user === null);
+-+
+-+        if ($password === false) {
+-+            return self::FAILURE;
+-+        }
+-+
+-+        $attributes = array_filter([
+-+            'name' => $name,
+-+            'role' => $role,
+-+            'nip' => $this->option('nip'),
+-+            'unit_kerja' => $this->option('unit'),
+-+            'password' => $password,
+-+        ], fn ($value) => $value !== null && $value !== '');
+-+
+-+        if ($user) {
+-+            $user->update($attributes);
+-+
+-+            // Kata sandi diganti: token lama di perangkat mana pun ikut gugur.
+-+            if ($password !== null) {
+-+                $user->tokens()->delete();
+-+            }
+-+
+-+            $this->info("Akun diperbarui: {$user->email} (peran {$user->role}).");
+-+        } else {
+-+            $user = User::create($attributes + ['email' => $email, 'role' => 'staff']);
+-+            $this->info("Akun dibuat: {$user->email} (peran {$user->role}).");
+-+        }
+-+
+-+        if ($generated) {
+-+            $this->warn("Kata sandi: {$password}");
+-+            $this->line('Hanya tampil sekali ini. Sampaikan ke pemiliknya lewat kanal yang aman.');
+-+        }
+-+
+-+        return self::SUCCESS;
+-+    }
+-+
+-+    /**
+-+     * @return array{0: string|null|false, 1: bool} kata sandi (null = tidak
+-+     *     diubah, false = gagal) dan apakah kata sandi itu dibuat acak
+-+     */
+-+    private function password(bool $isNew): array
+-+    {
+-+        if ($variable = $this->option('password-env')) {
+-+            $value = getenv((string) $variable);
+-+
+-+            if ($value === false || $value === '') {
+-+                $this->error("Variabel lingkungan {$variable} kosong atau tidak ada.");
+-+
+-+                return [false, false];
+-+            }
+-+
+-+            return [$this->longEnough($value) ? $value : false, false];
+-+        }
+-+
+-+        if ($this->option('generate')) {
+-+            return [Str::password(16, symbols: false), true];
+-+        }
+-+
+-+        // Akun lama tanpa opsi kata sandi: kata sandinya tidak diubah.
+-+        if (! $isNew) {
+-+            return [null, false];
+-+        }
+-+
+-+        $value = (string) $this->secret('Kata sandi untuk akun baru (min. '.self::MIN_PASSWORD.' karakter)');
+-+
+-+        if ($value !== (string) $this->secret('Ulangi kata sandi')) {
+-+            $this->error('Kedua kata sandi tidak sama.');
+-+
+-+            return [false, false];
+-+        }
+-+
+-+        return [$this->longEnough($value) ? $value : false, false];
+-+    }
+-+
+-+    private function longEnough(string $password): bool
+-+    {
+-+        if (mb_strlen($password) >= self::MIN_PASSWORD) {
+-+            return true;
+-+        }
+-+
+-+        $this->error('Kata sandi minimal '.self::MIN_PASSWORD.' karakter.');
+-+
+-+        return false;
+-+    }
+-+}
+-diff --git a/backend/app/Http/Controllers/Auth/ApiTokenController.php b/backend/app/Http/Controllers/Auth/ApiTokenController.php
+-new file mode 100644
+-index 0000000..6497a1a
+---- /dev/null
+-+++ b/backend/app/Http/Controllers/Auth/ApiTokenController.php
+-@@ -0,0 +1,70 @@
+-+<?php
+-+
+-+namespace App\Http\Controllers\Auth;
+-+
+-+use App\Http\Controllers\Controller;
+-+use App\Models\User;
+-+use Illuminate\Http\JsonResponse;
+-+use Illuminate\Http\Request;
+-+use Illuminate\Http\Response;
+-+use Illuminate\Support\Facades\Hash;
+-+use Illuminate\Validation\ValidationException;
+-+use Laravel\Sanctum\PersonalAccessToken;
+-+
+-+/**
+-+ * Login pegawai untuk klien Ethoz Chat (Flutter mobile & web): email + kata
+-+ * sandi ditukar dengan token Sanctum yang punya masa berlaku.
+-+ *
+-+ * Sama seperti LoginController, ini pengganti sementara sampai login datang
+-+ * dari autentikasi Ethoz yang sudah ada. Kredensialnya sama dengan login web
+-+ * (email), jadi satu akun berlaku di konsol admin maupun aplikasi.
+-+ *
+-+ * Umur token dibatasi (chatbot.auth.token_ttl_hours) karena di klien web token
+-+ * tersimpan di peramban: token yang bocor tidak berlaku selamanya.
+-+ */
+-+class ApiTokenController extends Controller
+-+{
+-+    public function store(Request $request): JsonResponse
+-+    {
+-+        $data = $request->validate([
+-+            'email' => 'required|email',
+-+            'password' => 'required|string',
+-+            'device_name' => 'nullable|string|max:60',
+-+        ]);
+-+
+-+        $user = User::where('email', $data['email'])->first();
+-+
+-+        // Pesan yang sama untuk email tak terdaftar dan sandi salah, agar
+-+        // tidak membocorkan email mana yang punya akun.
+-+        if (! $user || ! Hash::check($data['password'], $user->password)) {
+-+            throw ValidationException::withMessages([
+-+                'email' => 'Email atau kata sandi tidak cocok.',
+-+            ]);
+-+        }
+-+
+-+        $hours = max(1, (int) config('chatbot.auth.token_ttl_hours', 12));
+-+        $token = $user->createToken(
+-+            $data['device_name'] ?? 'ethoz-chat',
+-+            ['*'],
+-+            now()->addHours($hours),
+-+        );
+-+
+-+        return response()->json([
+-+            'token' => $token->plainTextToken,
+-+            'expires_at' => $token->accessToken->expires_at?->toIso8601String(),
+-+            'user' => ['name' => $user->name, 'email' => $user->email],
+-+        ]);
+-+    }
+-+
+-+    public function destroy(Request $request): Response
+-+    {
+-+        $token = $request->user()->currentAccessToken();
+-+
+-+        // Permintaan bersesi cookie tidak punya baris token untuk dihapus.
+-+        if ($token instanceof PersonalAccessToken) {
+-+            $token->delete();
+-+        }
+-+
+-+        return response()->noContent();
+-+    }
+-+}
+-diff --git a/backend/app/Providers/AppServiceProvider.php b/backend/app/Providers/AppServiceProvider.php
+-index 85e2063..6516f18 100644
+---- a/backend/app/Providers/AppServiceProvider.php
+-+++ b/backend/app/Providers/AppServiceProvider.php
+-@@ -2,7 +2,10 @@
+- 
+- namespace App\Providers;
+- 
+-+use Illuminate\Cache\RateLimiting\Limit;
+-+use Illuminate\Http\Request;
+- use Illuminate\Support\Facades\Gate;
+-+use Illuminate\Support\Facades\RateLimiter;
+- use Illuminate\Support\ServiceProvider;
+- 
+- class AppServiceProvider extends ServiceProvider
+-@@ -27,5 +30,12 @@ public function boot(): void
+-         // CHATBOT_USAGE_PER_USER_VIEWERS. Daftar kosong = tidak ada yang boleh.
+-         Gate::define('view-usage-per-user', fn ($user) => in_array($user->role, ['hr', 'admin'])
+-             && in_array(mb_strtolower((string) $user->email), (array) config('chatbot.usage.per_user_viewers'), true));
+-+
+-+        // Login pegawai (POST /api/login): 5 percobaan per menit per email + IP.
+-+        // Kunci IP saja akan mengunci satu kantor sekaligus, karena pegawai di
+-+        // balik NAT kantor berbagi satu IP publik.
+-+        RateLimiter::for('api-login', fn (Request $request) => Limit::perMinute(5)->by(
+-+            mb_strtolower((string) $request->input('email')).'|'.$request->ip()
+-+        ));
+-     }
+- }
+-diff --git a/backend/bootstrap/app.php b/backend/bootstrap/app.php
+-index 4b327d2..b85b472 100644
+---- a/backend/bootstrap/app.php
+-+++ b/backend/bootstrap/app.php
+-@@ -13,7 +13,10 @@
+-         health: '/up',
+-     )
+-     ->withMiddleware(function (Middleware $middleware): void {
+--        //
+-+        // Di Railway (dan hosting serupa) HTTPS diputus di proxy depan. Tanpa
+-+        // ini Laravel mengira permintaan datang lewat http: URL yang dibuat
+-+        // jadi http:// dan alamat IP untuk batas percobaan login keliru.
+-+        $middleware->trustProxies(at: '*');
+-     })
+-     ->withExceptions(function (Exceptions $exceptions): void {
+-         $exceptions->shouldRenderJsonWhen(
+-diff --git a/backend/config/chatbot.php b/backend/config/chatbot.php
+-index 2f0d315..d56c01c 100644
+---- a/backend/config/chatbot.php
+-+++ b/backend/config/chatbot.php
+-@@ -29,6 +29,21 @@
+-     |
+-     */
+- 
+-+    /*
+-+    |--------------------------------------------------------------------------
+-+    | Login pegawai (klien Flutter)
+-+    |--------------------------------------------------------------------------
+-+    |
+-+    | Umur token dari POST /api/login, dalam jam. Di klien web token disimpan
+-+    | di peramban, jadi umurnya dibatasi: token yang bocor tidak berlaku
+-+    | selamanya. Setelah kedaluwarsa, pegawai cukup login lagi.
+-+    |
+-+    */
+-+
+-+    'auth' => [
+-+        'token_ttl_hours' => (int) env('CHATBOT_TOKEN_TTL_HOURS', 12),
+-+    ],
+-+
+-     /*
+-     |--------------------------------------------------------------------------
+-     | Simulasi perhitungan
+-diff --git a/backend/routes/api.php b/backend/routes/api.php
+-index 6d60b8e..c996a6b 100644
+---- a/backend/routes/api.php
+-+++ b/backend/routes/api.php
+-@@ -1,5 +1,6 @@
+- <?php
+- 
+-+use App\Http\Controllers\Auth\ApiTokenController;
+- use Illuminate\Http\Request;
+- use Illuminate\Support\Facades\Route;
+- 
+-@@ -7,5 +8,17 @@
+-     return $request->user();
+- })->middleware('auth:sanctum');
+- 
+-+// Login pegawai untuk klien Flutter (mobile & web): email + kata sandi →
+-+// token Sanctum berumur terbatas. Batas percobaan dihitung per email + IP
+-+// (lihat AppServiceProvider), agar kantor yang berbagi satu IP publik tidak
+-+// saling mengunci.
+-+Route::post('/login', [ApiTokenController::class, 'store'])
+-+    ->middleware('throttle:api-login')
+-+    ->name('api.login');
+-+
+-+Route::post('/logout', [ApiTokenController::class, 'destroy'])
+-+    ->middleware('auth:sanctum')
+-+    ->name('api.logout');
+-+
+- // Chatbot untuk aplikasi mobile — Authorization: Bearer <token Sanctum>.
+- Route::middleware('auth:sanctum')->name('api.')->group(base_path('routes/chatbot.php'));
+-diff --git a/backend/routes/web.php b/backend/routes/web.php
+-index 5a7e623..5f332cd 100644
+---- a/backend/routes/web.php
+-+++ b/backend/routes/web.php
+-@@ -5,10 +5,14 @@
+- use App\Http\Controllers\Auth\LoginController;
+- use Illuminate\Support\Facades\Route;
+- 
+--// Halaman depan langsung menuju konsol admin. Dibuat sebagai redirect, bukan
+--// view() langsung: dengan redirect, middleware auth + gate 'manage-chatbot'
+--// pada /admin/chatbot tetap berlaku, dan tamu diarahkan ke halaman login.
+--Route::redirect('/', '/admin/chatbot');
+-+// Halaman depan: klien chat pegawai (Flutter web di /app/) bila build-nya ikut
+-+// terpasang — lihat Dockerfile. Tanpa build itu (mis. pengembangan lokal),
+-+// menuju konsol admin seperti sebelumnya. Dibuat sebagai redirect, bukan
+-+// view() langsung: middleware auth + gate 'manage-chatbot' pada /admin/chatbot
+-+// tetap berlaku, dan tamu diarahkan ke halaman login.
+-+Route::get('/', fn () => redirect(
+-+    is_file(public_path('app/index.html')) ? '/app/' : route('admin.chatbot')
+-+));
+- 
+- // Login sesi — pengganti sementara agar backend mandiri ini bisa dipakai.
+- // Di produksi, sesi datang dari autentikasi Ethoz yang sudah ada.
+-diff --git a/backend/tests/Feature/ApiLoginTest.php b/backend/tests/Feature/ApiLoginTest.php
+-new file mode 100644
+-index 0000000..4e27d46
+---- /dev/null
+-+++ b/backend/tests/Feature/ApiLoginTest.php
+-@@ -0,0 +1,161 @@
+-+<?php
+-+
+-+namespace Tests\Feature;
+-+
+-+use App\Models\User;
+-+use Illuminate\Foundation\Testing\RefreshDatabase;
+-+use Tests\TestCase;
+-+
+-+/**
+-+ * Login pegawai lewat API (POST /api/login) dan akun dari chatbot:user.
+-+ *
+-+ * Yang dijaga: token hanya terbit untuk kredensial yang benar, punya masa
+-+ * berlaku, gugur saat logout atau saat kata sandi diganti, dan kata sandi
+-+ * akun baru tidak pernah tersimpan polos.
+-+ */
+-+class ApiLoginTest extends TestCase
+-+{
+-+    use RefreshDatabase;
+-+
+-+    protected function pegawai(): User
+-+    {
+-+        return User::factory()->create([
+-+            'email' => 'dewi@contoh.co.id',
+-+            'password' => 'rahasia-123',
+-+        ]);
+-+    }
+-+
+-+    public function test_kredensial_benar_menerbitkan_token_yang_berlaku(): void
+-+    {
+-+        $this->pegawai();
+-+
+-+        $res = $this->postJson('/api/login', [
+-+            'email' => 'dewi@contoh.co.id',
+-+            'password' => 'rahasia-123',
+-+        ])->assertOk()->assertJsonPath('user.email', 'dewi@contoh.co.id');
+-+
+-+        $this->assertNotNull($res->json('expires_at'));
+-+
+-+        $this->withToken($res->json('token'))
+-+            ->getJson('/api/user')
+-+            ->assertOk()
+-+            ->assertJsonPath('email', 'dewi@contoh.co.id');
+-+    }
+-+
+-+    public function test_kata_sandi_salah_ditolak_tanpa_token(): void
+-+    {
+-+        $this->pegawai();
+-+
+-+        $this->postJson('/api/login', [
+-+            'email' => 'dewi@contoh.co.id',
+-+            'password' => 'salah',
+-+        ])->assertUnprocessable()->assertJsonValidationErrors('email');
+-+
+-+        $this->assertDatabaseCount('personal_access_tokens', 0);
+-+    }
+-+
+-+    public function test_token_kedaluwarsa_ditolak(): void
+-+    {
+-+        config(['chatbot.auth.token_ttl_hours' => 1]);
+-+        $this->pegawai();
+-+
+-+        $token = $this->postJson('/api/login', [
+-+            'email' => 'dewi@contoh.co.id',
+-+            'password' => 'rahasia-123',
+-+        ])->json('token');
+-+
+-+        $this->travel(2)->hours();
+-+
+-+        $this->withToken($token)->getJson('/api/user')->assertUnauthorized();
+-+    }
+-+
+-+    public function test_logout_mencabut_token(): void
+-+    {
+-+        $this->pegawai();
+-+
+-+        $token = $this->postJson('/api/login', [
+-+            'email' => 'dewi@contoh.co.id',
+-+            'password' => 'rahasia-123',
+-+        ])->json('token');
+-+
+-+        $this->withToken($token)->postJson('/api/logout')->assertNoContent();
+-+
+-+        $this->assertDatabaseCount('personal_access_tokens', 0);
+-+    }
+-+
+-+    public function test_percobaan_berulang_dibatasi(): void
+-+    {
+-+        $this->pegawai();
+-+
+-+        foreach (range(1, 5) as $_) {
+-+            $this->postJson('/api/login', ['email' => 'dewi@contoh.co.id', 'password' => 'salah'])
+-+                ->assertUnprocessable();
+-+        }
+-+
+-+        $this->postJson('/api/login', ['email' => 'dewi@contoh.co.id', 'password' => 'rahasia-123'])
+-+            ->assertTooManyRequests();
+-+    }
+-+
+-+    public function test_perintah_membuat_akun_dengan_kata_sandi_acak(): void
+-+    {
+-+        $this->artisan('chatbot:user', [
+-+            'email' => 'Budi@Contoh.co.id',
+-+            '--name' => 'Budi',
+-+            '--generate' => true,
+-+        ])->assertSuccessful();
+-+
+-+        $user = User::where('email', 'budi@contoh.co.id')->firstOrFail();
+-+
+-+        $this->assertSame('staff', $user->role);
+-+        $this->assertNotSame('', (string) $user->password);
+-+        $this->assertStringStartsWith('$', (string) $user->password);
+-+    }
+-+
+-+    public function test_if_missing_tidak_menimpa_akun_yang_ada(): void
+-+    {
+-+        $user = $this->pegawai();
+-+        $hashLama = $user->password;
+-+
+-+        putenv('ETHOZ_TEST_PASSWORD=kata-sandi-baru');
+-+
+-+        try {
+-+            $this->artisan('chatbot:user', [
+-+                'email' => 'dewi@contoh.co.id',
+-+                '--role' => 'admin',
+-+                '--password-env' => 'ETHOZ_TEST_PASSWORD',
+-+                '--if-missing' => true,
+-+            ])->assertSuccessful();
+-+        } finally {
+-+            putenv('ETHOZ_TEST_PASSWORD');
+-+        }
+-+
+-+        $user->refresh();
+-+        $this->assertSame('staff', $user->role);
+-+        $this->assertSame($hashLama, $user->password);
+-+    }
+-+
+-+    public function test_ganti_kata_sandi_menggugurkan_token_lama(): void
+-+    {
+-+        $user = $this->pegawai();
+-+        $user->createToken('lama');
+-+
+-+        $this->artisan('chatbot:user', [
+-+            'email' => 'dewi@contoh.co.id',
+-+            '--generate' => true,
+-+        ])->assertSuccessful();
+-+
+-+        $this->assertDatabaseCount('personal_access_tokens', 0);
+-+    }
+-+
+-+    public function test_peran_tidak_dikenal_ditolak(): void
+-+    {
+-+        $this->artisan('chatbot:user', [
+-+            'email' => 'baru@contoh.co.id',
+-+            '--name' => 'Baru',
+-+            '--role' => 'superadmin',
+-+            '--generate' => true,
+-+        ])->assertFailed();
+-+
+-+        $this->assertDatabaseMissing('users', ['email' => 'baru@contoh.co.id']);
+-+    }
+-+}
+-diff --git a/docker/Caddyfile b/docker/Caddyfile
+-new file mode 100644
+-index 0000000..4561a5f
+---- /dev/null
+-+++ b/docker/Caddyfile
+-@@ -0,0 +1,26 @@
+-+# FrankenPHP untuk Ethoz Chat.
+-+#
+-+# HTTPS diputus Railway di depan; kontainer cukup melayani HTTP biasa di
+-+# $PORT. Sengaja tanpa `encode` (kompresi): kompresi menahan potongan jawaban
+-+# yang mengalir (SSE) sampai buffer-nya penuh, sehingga jawaban tidak lagi
+-+# muncul kata demi kata.
+-+{
+-+	frankenphp
+-+	auto_https off
+-+}
+-+
+-+:{$PORT:8080} {
+-+	root * /var/www/html/public
+-+
+-+	# Klien Flutter web pegawai.
+-+	redir /app /app/ 308
+-+	handle /app/* {
+-+		try_files {path} /app/index.html
+-+		file_server
+-+	}
+-+
+-+	# Selain itu: Laravel (konsol admin, API, health check /up).
+-+	handle {
+-+		php_server
+-+	}
+-+}
+-diff --git a/docker/entrypoint.sh b/docker/entrypoint.sh
+-new file mode 100644
+-index 0000000..4cde057
+---- /dev/null
+-+++ b/docker/entrypoint.sh
+-@@ -0,0 +1,40 @@
+-+#!/bin/sh
+-+# Disiapkan setiap kali kontainer menyala, sebelum server menerima permintaan.
+-+set -eu
+-+
+-+cd /var/www/html
+-+
+-+if [ -z "${APP_KEY:-}" ]; then
+-+  echo "APP_KEY belum diisi. Buat dengan 'php artisan key:generate --show', lalu isi di Railway > Variables." >&2
+-+  exit 1
+-+fi
+-+
+-+# Database Railway kadang baru siap beberapa detik setelah kontainer menyala.
+-+attempt=1
+-+until php artisan migrate --force; do
+-+  if [ "$attempt" -ge 10 ]; then
+-+    echo "Migrasi gagal setelah $attempt percobaan. Periksa variabel DB_*." >&2
+-+    exit 1
+-+  fi
+-+  echo "Database belum siap, mencoba lagi dalam 5 detik ($attempt/10)..."
+-+  attempt=$((attempt + 1))
+-+  sleep 5
+-+done
+-+
+-+# Cache konfigurasi, rute, view, dan event untuk produksi.
+-+php artisan optimize
+-+
+-+# Admin pertama dari variabel lingkungan. Dengan --if-missing, akun yang sudah
+-+# ada (termasuk yang kata sandinya sudah diganti) tidak disentuh.
+-+if [ -n "${CHATBOT_ADMIN_EMAIL:-}" ] && [ -n "${CHATBOT_ADMIN_PASSWORD:-}" ]; then
+-+  php artisan chatbot:user "$CHATBOT_ADMIN_EMAIL" \
+-+    --name="${CHATBOT_ADMIN_NAME:-Admin Ethoz Chat}" \
+-+    --role=admin \
+-+    --password-env=CHATBOT_ADMIN_PASSWORD \
+-+    --if-missing
+-+fi
+-+
+-+# Penjadwal Laravel (sapu dokumen kedaluwarsa, rollup biaya, dst.) di latar.
+-+php artisan schedule:work &
+-+
+-+exec "$@"
+-diff --git a/docker/php.ini b/docker/php.ini
+-new file mode 100644
+-index 0000000..8df83b0
+---- /dev/null
+-+++ b/docker/php.ini
+-@@ -0,0 +1,14 @@
+-+; Pengaturan PHP untuk Ethoz Chat di kontainer.
+-+
+-+memory_limit = 512M
+-+
+-+; Unggahan dokumen sampai 50 MB (CHATBOT_UPLOAD_MAX_KB = 51200).
+-+upload_max_filesize = 50M
+-+post_max_size = 55M
+-+
+-+max_execution_time = 120
+-+
+-+; Jawaban yang mengalir (SSE) harus terkirim per potong, bukan ditahan.
+-+output_buffering = 0
+-+
+-+expose_php = Off
+-diff --git a/mobile/ethoz_chat/lib/auth.dart b/mobile/ethoz_chat/lib/auth.dart
+-new file mode 100644
+-index 0000000..0e93d4b
+---- /dev/null
+-+++ b/mobile/ethoz_chat/lib/auth.dart
+-@@ -0,0 +1,151 @@
+-+// Sesi login pegawai Ethoz Chat.
+-+//
+-+// Token Sanctum diperoleh dari POST /api/login dan disimpan di perangkat
+-+// (shared_preferences; di Web memakai localStorage), sehingga pegawai tidak
+-+// perlu login ulang sampai tokennya kedaluwarsa atau dicabut. Umur token
+-+// diatur backend (CHATBOT_TOKEN_TTL_HOURS).
+-+
+-+import 'dart:async';
+-+import 'dart:convert';
+-+
+-+import 'package:flutter/foundation.dart';
+-+import 'package:http/http.dart' as http;
+-+import 'package:shared_preferences/shared_preferences.dart';
+-+
+-+import 'ethoz_chatbot.dart' show EthozChatConfig;
+-+
+-+class AuthSession extends ChangeNotifier {
+-+  AuthSession._();
+-+
+-+  /// Satu sesi untuk seluruh aplikasi.
+-+  static final AuthSession instance = AuthSession._();
+-+
+-+  static const _tokenKey = 'ethoz_chat.token';
+-+  static const _nameKey = 'ethoz_chat.name';
+-+
+-+  String? _token;
+-+  String? _name;
+-+
+-+  String? get token => _token;
+-+  String? get name => _name;
+-+  bool get isSignedIn => _token != null;
+-+
+-+  /// Muat sesi tersimpan. Dipanggil sekali sebelum layar pertama digambar.
+-+  Future<void> load() async {
+-+    try {
+-+      final prefs = await SharedPreferences.getInstance();
+-+      _token = prefs.getString(_tokenKey);
+-+      _name = prefs.getString(_nameKey);
+-+    } catch (e) {
+-+      // Penyimpanan tidak tersedia: mulai tanpa sesi, pegawai login biasa.
+-+      debugPrint('Sesi tersimpan tidak bisa dibaca: $e');
+-+    }
+-+    notifyListeners();
+-+  }
+-+
+-+  /// Login dengan email + kata sandi. Null bila berhasil; selain itu pesan
+-+  /// galat yang layak ditampilkan ke pegawai.
+-+  Future<String?> signIn(String email, String password) async {
+-+    final http.Response res;
+-+    try {
+-+      res = await http
+-+          .post(
+-+            Uri.parse('${EthozChatConfig.api}/login'),
+-+            headers: const {
+-+              'Content-Type': 'application/json',
+-+              'Accept': 'application/json',
+-+            },
+-+            body: jsonEncode({
+-+              'email': email.trim(),
+-+              'password': password,
+-+              'device_name': kIsWeb ? 'ethoz-chat-web' : 'ethoz-chat-mobile',
+-+            }),
+-+          )
+-+          .timeout(const Duration(seconds: 20));
+-+    } catch (e) {
+-+      debugPrint('Login gagal terhubung: $e');
+-+      return 'Tidak dapat terhubung ke server. Periksa koneksi Anda.';
+-+    }
+-+
+-+    if (res.statusCode == 422) return 'Email atau kata sandi tidak cocok.';
+-+    if (res.statusCode == 429) {
+-+      return 'Terlalu banyak percobaan. Coba lagi dalam satu menit.';
+-+    }
+-+    if (res.statusCode != 200) return 'Login gagal (HTTP ${res.statusCode}).';
+-+
+-+    final Object? data;
+-+    try {
+-+      data = jsonDecode(utf8.decode(res.bodyBytes));
+-+    } catch (_) {
+-+      return 'Respons server tidak dikenali.';
+-+    }
+-+    if (data is! Map) return 'Respons server tidak dikenali.';
+-+
+-+    final token = data['token'];
+-+    if (token is! String || token.isEmpty) {
+-+      return 'Respons server tidak dikenali.';
+-+    }
+-+    final user = data['user'];
+-+    final name =
+-+        user is Map && user['name'] is String ? user['name'] as String : null;
+-+
+-+    _token = token;
+-+    _name = name;
+-+    notifyListeners();
+-+
+-+    try {
+-+      final prefs = await SharedPreferences.getInstance();
+-+      await prefs.setString(_tokenKey, token);
+-+      if (name != null) {
+-+        await prefs.setString(_nameKey, name);
+-+      } else {
+-+        await prefs.remove(_nameKey);
+-+      }
+-+    } catch (e) {
+-+      // Tetap masuk untuk sesi ini; hanya tidak diingat setelah dimuat ulang.
+-+      debugPrint('Sesi tidak bisa disimpan: $e');
+-+    }
+-+    return null;
+-+  }
+-+
+-+  /// Keluar: cabut token di server bila bisa, lalu lupakan di perangkat.
+-+  Future<void> signOut() async {
+-+    final token = _token;
+-+    if (token != null) {
+-+      try {
+-+        await http
+-+            .post(
+-+              Uri.parse('${EthozChatConfig.api}/logout'),
+-+              headers: {
+-+                'Accept': 'application/json',
+-+                'Authorization': 'Bearer $token',
+-+              },
+-+            )
+-+            .timeout(const Duration(seconds: 10));
+-+      } catch (_) {
+-+        // Server tak terjangkau: token tetap gugur sendiri saat kedaluwarsa.
+-+      }
+-+    }
+-+    await _forget();
+-+  }
+-+
+-+  /// Server menolak token (401: kedaluwarsa atau dicabut), jadi kembali ke
+-+  /// layar login. Tidak melakukan apa-apa bila memang belum login.
+-+  void expire() {
+-+    if (_token == null) return;
+-+    unawaited(_forget());
+-+  }
+-+
+-+  Future<void> _forget() async {
+-+    _token = null;
+-+    _name = null;
+-+    notifyListeners();
+-+    try {
+-+      final prefs = await SharedPreferences.getInstance();
+-+      await prefs.remove(_tokenKey);
+-+      await prefs.remove(_nameKey);
+-+    } catch (e) {
+-+      debugPrint('Sesi tersimpan tidak bisa dihapus: $e');
+-+    }
+-+  }
+-+}
+-diff --git a/mobile/ethoz_chat/lib/ethoz_chatbot.dart b/mobile/ethoz_chat/lib/ethoz_chatbot.dart
+-index 24b18df..16dab06 100644
+---- a/mobile/ethoz_chat/lib/ethoz_chatbot.dart
+-+++ b/mobile/ethoz_chat/lib/ethoz_chatbot.dart
+-@@ -22,6 +22,8 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
+- import 'package:flutter_svg/flutter_svg.dart';
+- import 'package:http/http.dart' as http;
+- 
+-+import 'auth.dart';
+-+
+- // ── Konfigurasi ──────────────────────────────────────────────────
+- class EthozChatConfig {
+-   // Base URL backend Laravel.
+-@@ -33,8 +35,15 @@ class EthozChatConfig {
+-   // menjangkau 127.0.0.1 milik komputer host — alamatnya harus 10.0.2.2.
+-   static const String _override = String.fromEnvironment('ETHOZ_BASE_URL');
+- 
+-+  // Build web yang disajikan backend yang sama (lihat Dockerfile):
+-+  //   flutter build web --dart-define=ETHOZ_SAME_ORIGIN=true
+-+  // Permintaan dikirim ke asal halaman itu sendiri: tanpa alamat tertanam
+-+  // dan tanpa CORS.
+-+  static const bool _sameOrigin = bool.fromEnvironment('ETHOZ_SAME_ORIGIN');
+-+
+-   static String get baseUrl {
+-     if (_override.isNotEmpty) return _override;
+-+    if (kIsWeb && _sameOrigin) return Uri.base.origin;
+-     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+-       return 'http://10.0.2.2:8000';
+-     }
+-@@ -45,22 +54,17 @@ class EthozChatConfig {
+-   static String get endpoint => '$api/chatbot/send';
+-   static String get streamEndpoint => '$api/chatbot/stream';
+- 
+--  // Kembalikan token Sanctum milik pegawai yang sedang login di Ethoz.
+-+  // Token Sanctum milik pegawai yang sedang login (lihat auth.dart).
+-   //
+--  // Utamakan --dart-define=ETHOZ_TOKEN=... agar token tidak ikut ter-commit:
+-+  // Untuk pengembangan lokal, token bisa diberikan langsung tanpa login:
+-   //   flutter run -d chrome --dart-define=ETHOZ_TOKEN=3|xxxxx
+-+  // Jangan dipakai untuk build yang dibagikan: nilai --dart-define ikut
+-+  // tertanam di dalam berkas aplikasi dan bisa dibaca siapa saja.
+-   static const String _tokenFromEnv = String.fromEnvironment('ETHOZ_TOKEN');
+- 
+--  // PERINGATAN: token uji di bawah ini ada di dalam kode sumber (ikut ter-commit
+--  // ke git). Ini hanya untuk pengembangan lokal — cabut token ini lewat
+--  // `php artisan tinker` dan hapus barisnya sebelum rilis.
+--  static const String _devFallbackToken =
+--      '4|Fi5gl3AhPN25t1gLJs45938UHdiJriwVKBDsSEeE42c5a903';
+--
+-   static Future<String?> authToken() async {
+--    // TODO: sambungkan ke penyimpanan token login Ethoz Anda.
+--    final token = _tokenFromEnv.isNotEmpty ? _tokenFromEnv : _devFallbackToken;
+--    return token.isEmpty ? null : token;
+-+    if (_tokenFromEnv.isNotEmpty) return _tokenFromEnv;
+-+    return AuthSession.instance.token;
+-   }
+- }
+- 
+-@@ -334,6 +338,7 @@ class ChatbotService {
+-       }
+- 
+-       if (res.statusCode == 401) {
+-+        AuthSession.instance.expire();
+-         throw const ChatbotException(
+-           'Sesi Anda telah berakhir. Silakan masuk kembali.',
+-           'HTTP 401 — token Sanctum tidak valid atau belum diisi.',
+-@@ -443,6 +448,7 @@ class ChatbotService {
+-     }
+- 
+-     if (res.statusCode == 401) {
+-+      AuthSession.instance.expire();
+-       throw const ChatbotException(
+-         'Sesi Anda telah berakhir. Silakan masuk kembali.',
+-         'HTTP 401 — token Sanctum tidak valid atau belum diisi.',
+-@@ -1065,6 +1071,15 @@ class _EthozChatbotScreenState extends State<EthozChatbotScreen> {
+-             tooltip: 'Percakapan baru',
+-             onTap: _isEmpty ? null : _newChat,
+-           ),
+-+          // Hanya untuk sesi login sungguhan; mode peraga tidak punya sesi.
+-+          if (AuthSession.instance.isSignedIn) ...[
+-+            const SizedBox(width: 4),
+-+            _headerAction(
+-+              icon: Icons.logout_rounded,
+-+              tooltip: 'Keluar',
+-+              onTap: AuthSession.instance.signOut,
+-+            ),
+-+          ],
+-         ],
+-       ),
+-     );
+-diff --git a/mobile/ethoz_chat/lib/login_screen.dart b/mobile/ethoz_chat/lib/login_screen.dart
+-new file mode 100644
+-index 0000000..be564c1
+---- /dev/null
+-+++ b/mobile/ethoz_chat/lib/login_screen.dart
+-@@ -0,0 +1,190 @@
+-+// Layar login pegawai Ethoz Chat.
+-+
+-+import 'package:flutter/material.dart';
+-+
+-+import 'auth.dart';
+-+import 'ethoz_chatbot.dart' show Ez, EzRadius, EthozLogo;
+-+
+-+class LoginScreen extends StatefulWidget {
+-+  const LoginScreen({super.key});
+-+
+-+  @override
+-+  State<LoginScreen> createState() => _LoginScreenState();
+-+}
+-+
+-+class _LoginScreenState extends State<LoginScreen> {
+-+  final _email = TextEditingController();
+-+  final _password = TextEditingController();
+-+  final _passwordFocus = FocusNode();
+-+  bool _busy = false;
+-+  bool _obscure = true;
+-+  String? _error;
+-+
+-+  @override
+-+  void dispose() {
+-+    _email.dispose();
+-+    _password.dispose();
+-+    _passwordFocus.dispose();
+-+    super.dispose();
+-+  }
+-+
+-+  Future<void> _submit() async {
+-+    if (_busy) return;
+-+    final email = _email.text.trim();
+-+    final password = _password.text;
+-+    if (email.isEmpty || password.isEmpty) {
+-+      setState(() => _error = 'Isi email dan kata sandi.');
+-+      return;
+-+    }
+-+
+-+    setState(() {
+-+      _busy = true;
+-+      _error = null;
+-+    });
+-+    final error = await AuthSession.instance.signIn(email, password);
+-+
+-+    // Berhasil: AuthGate berganti ke layar chat dan layar ini dibuang.
+-+    if (!mounted) return;
+-+    setState(() {
+-+      _busy = false;
+-+      _error = error;
+-+    });
+-+  }
+-+
+-+  InputDecoration _decoration(String label, {Widget? suffix}) {
+-+    final border = OutlineInputBorder(
+-+      borderRadius: BorderRadius.circular(EzRadius.field),
+-+      borderSide: const BorderSide(color: Ez.line),
+-+    );
+-+    return InputDecoration(
+-+      labelText: label,
+-+      filled: true,
+-+      fillColor: Ez.field,
+-+      suffixIcon: suffix,
+-+      border: border,
+-+      enabledBorder: border,
+-+      focusedBorder: border.copyWith(
+-+        borderSide: const BorderSide(color: Ez.azure, width: 1.6),
+-+      ),
+-+    );
+-+  }
+-+
+-+  @override
+-+  Widget build(BuildContext context) {
+-+    return Scaffold(
+-+      backgroundColor: Ez.soft,
+-+      body: SafeArea(
+-+        child: Center(
+-+          child: SingleChildScrollView(
+-+            padding: const EdgeInsets.all(24),
+-+            child: ConstrainedBox(
+-+              constraints: const BoxConstraints(maxWidth: 400),
+-+              child: AutofillGroup(
+-+                child: Column(
+-+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+-+                  children: [
+-+                    const Center(
+-+                      child: EthozLogo(size: 62, radius: 20, glow: 22),
+-+                    ),
+-+                    const SizedBox(height: 18),
+-+                    const Text(
+-+                      'Ethoz Chat',
+-+                      textAlign: TextAlign.center,
+-+                      style: TextStyle(
+-+                        color: Ez.ink,
+-+                        fontSize: 22,
+-+                        fontWeight: FontWeight.w700,
+-+                      ),
+-+                    ),
+-+                    const SizedBox(height: 6),
+-+                    const Text(
+-+                      'Masuk dengan akun pegawai Anda.',
+-+                      textAlign: TextAlign.center,
+-+                      style: TextStyle(color: Ez.muted, fontSize: 14),
+-+                    ),
+-+                    const SizedBox(height: 28),
+-+                    TextField(
+-+                      controller: _email,
+-+                      enabled: !_busy,
+-+                      keyboardType: TextInputType.emailAddress,
+-+                      autofillHints: const [AutofillHints.email],
+-+                      textInputAction: TextInputAction.next,
+-+                      onSubmitted: (_) => _passwordFocus.requestFocus(),
+-+                      decoration: _decoration('Email'),
+-+                    ),
+-+                    const SizedBox(height: 14),
+-+                    TextField(
+-+                      controller: _password,
+-+                      focusNode: _passwordFocus,
+-+                      enabled: !_busy,
+-+                      obscureText: _obscure,
+-+                      autofillHints: const [AutofillHints.password],
+-+                      textInputAction: TextInputAction.done,
+-+                      onSubmitted: (_) => _submit(),
+-+                      decoration: _decoration(
+-+                        'Kata sandi',
+-+                        suffix: IconButton(
+-+                          tooltip: _obscure
+-+                              ? 'Tampilkan kata sandi'
+-+                              : 'Sembunyikan kata sandi',
+-+                          icon: Icon(
+-+                            _obscure
+-+                                ? Icons.visibility_outlined
+-+                                : Icons.visibility_off_outlined,
+-+                          ),
+-+                          onPressed: () => setState(() => _obscure = !_obscure),
+-+                        ),
+-+                      ),
+-+                    ),
+-+                    if (_error != null) ...[
+-+                      const SizedBox(height: 14),
+-+                      Text(
+-+                        _error!,
+-+                        style: const TextStyle(color: Ez.danger, fontSize: 13.5),
+-+                      ),
+-+                    ],
+-+                    const SizedBox(height: 22),
+-+                    SizedBox(
+-+                      height: 50,
+-+                      child: FilledButton(
+-+                        onPressed: _busy ? null : _submit,
+-+                        style: FilledButton.styleFrom(
+-+                          backgroundColor: Ez.gold,
+-+                          foregroundColor: Ez.goldInk,
+-+                          shape: RoundedRectangleBorder(
+-+                            borderRadius: BorderRadius.circular(EzRadius.field),
+-+                          ),
+-+                          textStyle: const TextStyle(
+-+                            fontSize: 15,
+-+                            fontWeight: FontWeight.w600,
+-+                          ),
+-+                        ),
+-+                        child: _busy
+-+                            ? const SizedBox(
+-+                                width: 22,
+-+                                height: 22,
+-+                                child: CircularProgressIndicator(
+-+                                  strokeWidth: 2.4,
+-+                                  color: Ez.goldInk,
+-+                                ),
+-+                              )
+-+                            : const Text('Masuk'),
+-+                      ),
+-+                    ),
+-+                    const SizedBox(height: 18),
+-+                    const Text(
+-+                      'Belum punya akun atau lupa kata sandi? '
+-+                      'Hubungi Tim Support HCMS.',
+-+                      textAlign: TextAlign.center,
+-+                      style: TextStyle(color: Ez.muted, fontSize: 12.5),
+-+                    ),
+-+                  ],
+-+                ),
+-+              ),
+-+            ),
+-+          ),
+-+        ),
+-+      ),
+-+    );
+-+  }
+-+}
+-diff --git a/mobile/ethoz_chat/lib/main.dart b/mobile/ethoz_chat/lib/main.dart
+-index 5a5effa..cb09d61 100644
+---- a/mobile/ethoz_chat/lib/main.dart
+-+++ b/mobile/ethoz_chat/lib/main.dart
+-@@ -14,12 +14,20 @@
+- // Mode itu memakai MockChatbotService, lengkap dengan efek jawaban mengalir.
+- 
+- import 'package:flutter/material.dart';
+-+import 'auth.dart';
+- import 'ethoz_chatbot.dart';
+-+import 'login_screen.dart';
+- 
+- /// Mode peraga tanpa backend, dinyalakan lewat --dart-define=ETHOZ_DEMO=true.
+- const bool kDemoMode = bool.fromEnvironment('ETHOZ_DEMO');
+- 
+--void main() => runApp(const EthozChatbotDemo());
+-+Future<void> main() async {
+-+  // Sesi tersimpan dimuat sebelum layar pertama, supaya pegawai yang sudah
+-+  // login tidak sempat melihat layar login berkedip.
+-+  WidgetsFlutterBinding.ensureInitialized();
+-+  if (!kDemoMode) await AuthSession.instance.load();
+-+  runApp(const EthozChatbotDemo());
+-+}
+- 
+- class EthozChatbotDemo extends StatelessWidget {
+-   const EthozChatbotDemo({super.key});
+-@@ -29,9 +37,25 @@ class EthozChatbotDemo extends StatelessWidget {
+-     return MaterialApp(
+-       debugShowCheckedModeBanner: false,
+-       title: 'Ethoz Chat',
+--      home: EthozChatbotScreen(
+--        service: kDemoMode ? MockChatbotService() : null,
+--      ),
+-+      home: kDemoMode
+-+          ? EthozChatbotScreen(service: MockChatbotService())
+-+          : const AuthGate(),
+-+    );
+-+  }
+-+}
+-+
+-+/// Layar login sampai pegawai masuk, layar chat sesudahnya. Kembali ke layar
+-+/// login saat pegawai keluar atau server menolak tokennya (kedaluwarsa).
+-+class AuthGate extends StatelessWidget {
+-+  const AuthGate({super.key});
+-+
+-+  @override
+-+  Widget build(BuildContext context) {
+-+    return ListenableBuilder(
+-+      listenable: AuthSession.instance,
+-+      builder: (context, _) => AuthSession.instance.isSignedIn
+-+          ? const EthozChatbotScreen()
+-+          : const LoginScreen(),
+-     );
+-   }
+- }
+-diff --git a/mobile/ethoz_chat/pubspec.yaml b/mobile/ethoz_chat/pubspec.yaml
+-index 0cec650..24e1846 100644
+---- a/mobile/ethoz_chat/pubspec.yaml
+-+++ b/mobile/ethoz_chat/pubspec.yaml
+-@@ -35,6 +35,8 @@ dependencies:
+-   # Use with the CupertinoIcons class for iOS style icons.
+-   cupertino_icons: ^1.0.8
+-   http: ^1.6.0
+-+  # Menyimpan token login pegawai di perangkat (di Web: localStorage).
+-+  shared_preferences: ^2.3.0
+-   flutter_markdown_plus: ^1.0.12
+-   flutter_svg: ^2.3.0
+- dev_dependencies:
+--- 
+-2.43.0
+-
+diff --git a/mobile/ethoz_chat/lib/auth.dart b/mobile/ethoz_chat/lib/auth.dart
+new file mode 100644
+index 0000000..0e93d4b
+--- /dev/null
++++ b/mobile/ethoz_chat/lib/auth.dart
+@@ -0,0 +1,151 @@
++// Sesi login pegawai Ethoz Chat.
++//
++// Token Sanctum diperoleh dari POST /api/login dan disimpan di perangkat
++// (shared_preferences; di Web memakai localStorage), sehingga pegawai tidak
++// perlu login ulang sampai tokennya kedaluwarsa atau dicabut. Umur token
++// diatur backend (CHATBOT_TOKEN_TTL_HOURS).
++
++import 'dart:async';
++import 'dart:convert';
++
++import 'package:flutter/foundation.dart';
++import 'package:http/http.dart' as http;
++import 'package:shared_preferences/shared_preferences.dart';
++
++import 'ethoz_chatbot.dart' show EthozChatConfig;
++
++class AuthSession extends ChangeNotifier {
++  AuthSession._();
++
++  /// Satu sesi untuk seluruh aplikasi.
++  static final AuthSession instance = AuthSession._();
++
++  static const _tokenKey = 'ethoz_chat.token';
++  static const _nameKey = 'ethoz_chat.name';
++
++  String? _token;
++  String? _name;
++
++  String? get token => _token;
++  String? get name => _name;
++  bool get isSignedIn => _token != null;
++
++  /// Muat sesi tersimpan. Dipanggil sekali sebelum layar pertama digambar.
++  Future<void> load() async {
++    try {
++      final prefs = await SharedPreferences.getInstance();
++      _token = prefs.getString(_tokenKey);
++      _name = prefs.getString(_nameKey);
++    } catch (e) {
++      // Penyimpanan tidak tersedia: mulai tanpa sesi, pegawai login biasa.
++      debugPrint('Sesi tersimpan tidak bisa dibaca: $e');
++    }
++    notifyListeners();
++  }
++
++  /// Login dengan email + kata sandi. Null bila berhasil; selain itu pesan
++  /// galat yang layak ditampilkan ke pegawai.
++  Future<String?> signIn(String email, String password) async {
++    final http.Response res;
++    try {
++      res = await http
++          .post(
++            Uri.parse('${EthozChatConfig.api}/login'),
++            headers: const {
++              'Content-Type': 'application/json',
++              'Accept': 'application/json',
++            },
++            body: jsonEncode({
++              'email': email.trim(),
++              'password': password,
++              'device_name': kIsWeb ? 'ethoz-chat-web' : 'ethoz-chat-mobile',
++            }),
++          )
++          .timeout(const Duration(seconds: 20));
++    } catch (e) {
++      debugPrint('Login gagal terhubung: $e');
++      return 'Tidak dapat terhubung ke server. Periksa koneksi Anda.';
++    }
++
++    if (res.statusCode == 422) return 'Email atau kata sandi tidak cocok.';
++    if (res.statusCode == 429) {
++      return 'Terlalu banyak percobaan. Coba lagi dalam satu menit.';
++    }
++    if (res.statusCode != 200) return 'Login gagal (HTTP ${res.statusCode}).';
++
++    final Object? data;
++    try {
++      data = jsonDecode(utf8.decode(res.bodyBytes));
++    } catch (_) {
++      return 'Respons server tidak dikenali.';
++    }
++    if (data is! Map) return 'Respons server tidak dikenali.';
++
++    final token = data['token'];
++    if (token is! String || token.isEmpty) {
++      return 'Respons server tidak dikenali.';
++    }
++    final user = data['user'];
++    final name =
++        user is Map && user['name'] is String ? user['name'] as String : null;
++
++    _token = token;
++    _name = name;
++    notifyListeners();
++
++    try {
++      final prefs = await SharedPreferences.getInstance();
++      await prefs.setString(_tokenKey, token);
++      if (name != null) {
++        await prefs.setString(_nameKey, name);
++      } else {
++        await prefs.remove(_nameKey);
++      }
++    } catch (e) {
++      // Tetap masuk untuk sesi ini; hanya tidak diingat setelah dimuat ulang.
++      debugPrint('Sesi tidak bisa disimpan: $e');
++    }
++    return null;
++  }
++
++  /// Keluar: cabut token di server bila bisa, lalu lupakan di perangkat.
++  Future<void> signOut() async {
++    final token = _token;
++    if (token != null) {
++      try {
++        await http
++            .post(
++              Uri.parse('${EthozChatConfig.api}/logout'),
++              headers: {
++                'Accept': 'application/json',
++                'Authorization': 'Bearer $token',
++              },
++            )
++            .timeout(const Duration(seconds: 10));
++      } catch (_) {
++        // Server tak terjangkau: token tetap gugur sendiri saat kedaluwarsa.
++      }
++    }
++    await _forget();
++  }
++
++  /// Server menolak token (401: kedaluwarsa atau dicabut), jadi kembali ke
++  /// layar login. Tidak melakukan apa-apa bila memang belum login.
++  void expire() {
++    if (_token == null) return;
++    unawaited(_forget());
++  }
++
++  Future<void> _forget() async {
++    _token = null;
++    _name = null;
++    notifyListeners();
++    try {
++      final prefs = await SharedPreferences.getInstance();
++      await prefs.remove(_tokenKey);
++      await prefs.remove(_nameKey);
++    } catch (e) {
++      debugPrint('Sesi tersimpan tidak bisa dihapus: $e');
++    }
++  }
++}
+diff --git a/mobile/ethoz_chat/lib/ethoz_chatbot.dart b/mobile/ethoz_chat/lib/ethoz_chatbot.dart
+index 24b18df..16dab06 100644
+--- a/mobile/ethoz_chat/lib/ethoz_chatbot.dart
++++ b/mobile/ethoz_chat/lib/ethoz_chatbot.dart
+@@ -22,6 +22,8 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
+ import 'package:flutter_svg/flutter_svg.dart';
+ import 'package:http/http.dart' as http;
+ 
++import 'auth.dart';
++
+ // ── Konfigurasi ──────────────────────────────────────────────────
+ class EthozChatConfig {
+   // Base URL backend Laravel.
+@@ -33,8 +35,15 @@ class EthozChatConfig {
+   // menjangkau 127.0.0.1 milik komputer host — alamatnya harus 10.0.2.2.
+   static const String _override = String.fromEnvironment('ETHOZ_BASE_URL');
+ 
++  // Build web yang disajikan backend yang sama (lihat Dockerfile):
++  //   flutter build web --dart-define=ETHOZ_SAME_ORIGIN=true
++  // Permintaan dikirim ke asal halaman itu sendiri: tanpa alamat tertanam
++  // dan tanpa CORS.
++  static const bool _sameOrigin = bool.fromEnvironment('ETHOZ_SAME_ORIGIN');
++
+   static String get baseUrl {
+     if (_override.isNotEmpty) return _override;
++    if (kIsWeb && _sameOrigin) return Uri.base.origin;
+     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+       return 'http://10.0.2.2:8000';
+     }
+@@ -45,22 +54,17 @@ class EthozChatConfig {
+   static String get endpoint => '$api/chatbot/send';
+   static String get streamEndpoint => '$api/chatbot/stream';
+ 
+-  // Kembalikan token Sanctum milik pegawai yang sedang login di Ethoz.
++  // Token Sanctum milik pegawai yang sedang login (lihat auth.dart).
+   //
+-  // Utamakan --dart-define=ETHOZ_TOKEN=... agar token tidak ikut ter-commit:
++  // Untuk pengembangan lokal, token bisa diberikan langsung tanpa login:
+   //   flutter run -d chrome --dart-define=ETHOZ_TOKEN=3|xxxxx
++  // Jangan dipakai untuk build yang dibagikan: nilai --dart-define ikut
++  // tertanam di dalam berkas aplikasi dan bisa dibaca siapa saja.
+   static const String _tokenFromEnv = String.fromEnvironment('ETHOZ_TOKEN');
+ 
+-  // PERINGATAN: token uji di bawah ini ada di dalam kode sumber (ikut ter-commit
+-  // ke git). Ini hanya untuk pengembangan lokal — cabut token ini lewat
+-  // `php artisan tinker` dan hapus barisnya sebelum rilis.
+-  static const String _devFallbackToken =
+-      '4|Fi5gl3AhPN25t1gLJs45938UHdiJriwVKBDsSEeE42c5a903';
+-
+   static Future<String?> authToken() async {
+-    // TODO: sambungkan ke penyimpanan token login Ethoz Anda.
+-    final token = _tokenFromEnv.isNotEmpty ? _tokenFromEnv : _devFallbackToken;
+-    return token.isEmpty ? null : token;
++    if (_tokenFromEnv.isNotEmpty) return _tokenFromEnv;
++    return AuthSession.instance.token;
+   }
+ }
+ 
+@@ -334,6 +338,7 @@ class ChatbotService {
+       }
+ 
+       if (res.statusCode == 401) {
++        AuthSession.instance.expire();
+         throw const ChatbotException(
+           'Sesi Anda telah berakhir. Silakan masuk kembali.',
+           'HTTP 401 — token Sanctum tidak valid atau belum diisi.',
+@@ -443,6 +448,7 @@ class ChatbotService {
+     }
+ 
+     if (res.statusCode == 401) {
++      AuthSession.instance.expire();
+       throw const ChatbotException(
+         'Sesi Anda telah berakhir. Silakan masuk kembali.',
+         'HTTP 401 — token Sanctum tidak valid atau belum diisi.',
+@@ -1065,6 +1071,15 @@ class _EthozChatbotScreenState extends State<EthozChatbotScreen> {
+             tooltip: 'Percakapan baru',
+             onTap: _isEmpty ? null : _newChat,
+           ),
++          // Hanya untuk sesi login sungguhan; mode peraga tidak punya sesi.
++          if (AuthSession.instance.isSignedIn) ...[
++            const SizedBox(width: 4),
++            _headerAction(
++              icon: Icons.logout_rounded,
++              tooltip: 'Keluar',
++              onTap: AuthSession.instance.signOut,
++            ),
++          ],
+         ],
+       ),
+     );
+diff --git a/mobile/ethoz_chat/lib/login_screen.dart b/mobile/ethoz_chat/lib/login_screen.dart
+new file mode 100644
+index 0000000..be564c1
+--- /dev/null
++++ b/mobile/ethoz_chat/lib/login_screen.dart
+@@ -0,0 +1,190 @@
++// Layar login pegawai Ethoz Chat.
++
++import 'package:flutter/material.dart';
++
++import 'auth.dart';
++import 'ethoz_chatbot.dart' show Ez, EzRadius, EthozLogo;
++
++class LoginScreen extends StatefulWidget {
++  const LoginScreen({super.key});
++
++  @override
++  State<LoginScreen> createState() => _LoginScreenState();
++}
++
++class _LoginScreenState extends State<LoginScreen> {
++  final _email = TextEditingController();
++  final _password = TextEditingController();
++  final _passwordFocus = FocusNode();
++  bool _busy = false;
++  bool _obscure = true;
++  String? _error;
++
++  @override
++  void dispose() {
++    _email.dispose();
++    _password.dispose();
++    _passwordFocus.dispose();
++    super.dispose();
++  }
++
++  Future<void> _submit() async {
++    if (_busy) return;
++    final email = _email.text.trim();
++    final password = _password.text;
++    if (email.isEmpty || password.isEmpty) {
++      setState(() => _error = 'Isi email dan kata sandi.');
++      return;
++    }
++
++    setState(() {
++      _busy = true;
++      _error = null;
++    });
++    final error = await AuthSession.instance.signIn(email, password);
++
++    // Berhasil: AuthGate berganti ke layar chat dan layar ini dibuang.
++    if (!mounted) return;
++    setState(() {
++      _busy = false;
++      _error = error;
++    });
++  }
++
++  InputDecoration _decoration(String label, {Widget? suffix}) {
++    final border = OutlineInputBorder(
++      borderRadius: BorderRadius.circular(EzRadius.field),
++      borderSide: const BorderSide(color: Ez.line),
++    );
++    return InputDecoration(
++      labelText: label,
++      filled: true,
++      fillColor: Ez.field,
++      suffixIcon: suffix,
++      border: border,
++      enabledBorder: border,
++      focusedBorder: border.copyWith(
++        borderSide: const BorderSide(color: Ez.azure, width: 1.6),
++      ),
++    );
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    return Scaffold(
++      backgroundColor: Ez.soft,
++      body: SafeArea(
++        child: Center(
++          child: SingleChildScrollView(
++            padding: const EdgeInsets.all(24),
++            child: ConstrainedBox(
++              constraints: const BoxConstraints(maxWidth: 400),
++              child: AutofillGroup(
++                child: Column(
++                  crossAxisAlignment: CrossAxisAlignment.stretch,
++                  children: [
++                    const Center(
++                      child: EthozLogo(size: 62, radius: 20, glow: 22),
++                    ),
++                    const SizedBox(height: 18),
++                    const Text(
++                      'Ethoz Chat',
++                      textAlign: TextAlign.center,
++                      style: TextStyle(
++                        color: Ez.ink,
++                        fontSize: 22,
++                        fontWeight: FontWeight.w700,
++                      ),
++                    ),
++                    const SizedBox(height: 6),
++                    const Text(
++                      'Masuk dengan akun pegawai Anda.',
++                      textAlign: TextAlign.center,
++                      style: TextStyle(color: Ez.muted, fontSize: 14),
++                    ),
++                    const SizedBox(height: 28),
++                    TextField(
++                      controller: _email,
++                      enabled: !_busy,
++                      keyboardType: TextInputType.emailAddress,
++                      autofillHints: const [AutofillHints.email],
++                      textInputAction: TextInputAction.next,
++                      onSubmitted: (_) => _passwordFocus.requestFocus(),
++                      decoration: _decoration('Email'),
++                    ),
++                    const SizedBox(height: 14),
++                    TextField(
++                      controller: _password,
++                      focusNode: _passwordFocus,
++                      enabled: !_busy,
++                      obscureText: _obscure,
++                      autofillHints: const [AutofillHints.password],
++                      textInputAction: TextInputAction.done,
++                      onSubmitted: (_) => _submit(),
++                      decoration: _decoration(
++                        'Kata sandi',
++                        suffix: IconButton(
++                          tooltip: _obscure
++                              ? 'Tampilkan kata sandi'
++                              : 'Sembunyikan kata sandi',
++                          icon: Icon(
++                            _obscure
++                                ? Icons.visibility_outlined
++                                : Icons.visibility_off_outlined,
++                          ),
++                          onPressed: () => setState(() => _obscure = !_obscure),
++                        ),
++                      ),
++                    ),
++                    if (_error != null) ...[
++                      const SizedBox(height: 14),
++                      Text(
++                        _error!,
++                        style: const TextStyle(color: Ez.danger, fontSize: 13.5),
++                      ),
++                    ],
++                    const SizedBox(height: 22),
++                    SizedBox(
++                      height: 50,
++                      child: FilledButton(
++                        onPressed: _busy ? null : _submit,
++                        style: FilledButton.styleFrom(
++                          backgroundColor: Ez.gold,
++                          foregroundColor: Ez.goldInk,
++                          shape: RoundedRectangleBorder(
++                            borderRadius: BorderRadius.circular(EzRadius.field),
++                          ),
++                          textStyle: const TextStyle(
++                            fontSize: 15,
++                            fontWeight: FontWeight.w600,
++                          ),
++                        ),
++                        child: _busy
++                            ? const SizedBox(
++                                width: 22,
++                                height: 22,
++                                child: CircularProgressIndicator(
++                                  strokeWidth: 2.4,
++                                  color: Ez.goldInk,
++                                ),
++                              )
++                            : const Text('Masuk'),
++                      ),
++                    ),
++                    const SizedBox(height: 18),
++                    const Text(
++                      'Belum punya akun atau lupa kata sandi? '
++                      'Hubungi Tim Support HCMS.',
++                      textAlign: TextAlign.center,
++                      style: TextStyle(color: Ez.muted, fontSize: 12.5),
++                    ),
++                  ],
++                ),
++              ),
++            ),
++          ),
++        ),
++      ),
++    );
++  }
++}
+diff --git a/mobile/ethoz_chat/lib/main.dart b/mobile/ethoz_chat/lib/main.dart
+index 5a5effa..cb09d61 100644
+--- a/mobile/ethoz_chat/lib/main.dart
++++ b/mobile/ethoz_chat/lib/main.dart
+@@ -14,12 +14,20 @@
+ // Mode itu memakai MockChatbotService, lengkap dengan efek jawaban mengalir.
+ 
+ import 'package:flutter/material.dart';
++import 'auth.dart';
+ import 'ethoz_chatbot.dart';
++import 'login_screen.dart';
+ 
+ /// Mode peraga tanpa backend, dinyalakan lewat --dart-define=ETHOZ_DEMO=true.
+ const bool kDemoMode = bool.fromEnvironment('ETHOZ_DEMO');
+ 
+-void main() => runApp(const EthozChatbotDemo());
++Future<void> main() async {
++  // Sesi tersimpan dimuat sebelum layar pertama, supaya pegawai yang sudah
++  // login tidak sempat melihat layar login berkedip.
++  WidgetsFlutterBinding.ensureInitialized();
++  if (!kDemoMode) await AuthSession.instance.load();
++  runApp(const EthozChatbotDemo());
++}
+ 
+ class EthozChatbotDemo extends StatelessWidget {
+   const EthozChatbotDemo({super.key});
+@@ -29,9 +37,25 @@ class EthozChatbotDemo extends StatelessWidget {
+     return MaterialApp(
+       debugShowCheckedModeBanner: false,
+       title: 'Ethoz Chat',
+-      home: EthozChatbotScreen(
+-        service: kDemoMode ? MockChatbotService() : null,
+-      ),
++      home: kDemoMode
++          ? EthozChatbotScreen(service: MockChatbotService())
++          : const AuthGate(),
++    );
++  }
++}
++
++/// Layar login sampai pegawai masuk, layar chat sesudahnya. Kembali ke layar
++/// login saat pegawai keluar atau server menolak tokennya (kedaluwarsa).
++class AuthGate extends StatelessWidget {
++  const AuthGate({super.key});
++
++  @override
++  Widget build(BuildContext context) {
++    return ListenableBuilder(
++      listenable: AuthSession.instance,
++      builder: (context, _) => AuthSession.instance.isSignedIn
++          ? const EthozChatbotScreen()
++          : const LoginScreen(),
+     );
+   }
+ }
+diff --git a/mobile/ethoz_chat/pubspec.yaml b/mobile/ethoz_chat/pubspec.yaml
+index 0cec650..24e1846 100644
+--- a/mobile/ethoz_chat/pubspec.yaml
++++ b/mobile/ethoz_chat/pubspec.yaml
+@@ -35,6 +35,8 @@ dependencies:
+   # Use with the CupertinoIcons class for iOS style icons.
+   cupertino_icons: ^1.0.8
+   http: ^1.6.0
++  # Menyimpan token login pegawai di perangkat (di Web: localStorage).
++  shared_preferences: ^2.3.0
+   flutter_markdown_plus: ^1.0.12
+   flutter_svg: ^2.3.0
+ dev_dependencies:
+-- 
+2.43.0
+
