@@ -13,7 +13,10 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withMiddleware(function (Middleware $middleware): void {
-        //
+        // Di Railway (dan hosting serupa) HTTPS diputus di proxy depan. Tanpa
+        // ini Laravel mengira permintaan datang lewat http: URL yang dibuat
+        // jadi http:// dan alamat IP untuk batas percobaan login keliru.
+        $middleware->trustProxies(at: '*');
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         $exceptions->shouldRenderJsonWhen(

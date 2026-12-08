@@ -14,12 +14,20 @@
 // Mode itu memakai MockChatbotService, lengkap dengan efek jawaban mengalir.
 
 import 'package:flutter/material.dart';
+import 'auth.dart';
 import 'ethoz_chatbot.dart';
+import 'login_screen.dart';
 
 /// Mode peraga tanpa backend, dinyalakan lewat --dart-define=ETHOZ_DEMO=true.
 const bool kDemoMode = bool.fromEnvironment('ETHOZ_DEMO');
 
-void main() => runApp(const EthozChatbotDemo());
+Future<void> main() async {
+  // Sesi tersimpan dimuat sebelum layar pertama, supaya pegawai yang sudah
+  // login tidak sempat melihat layar login berkedip.
+  WidgetsFlutterBinding.ensureInitialized();
+  if (!kDemoMode) await AuthSession.instance.load();
+  runApp(const EthozChatbotDemo());
+}
 
 class EthozChatbotDemo extends StatelessWidget {
   const EthozChatbotDemo({super.key});
@@ -29,9 +37,25 @@ class EthozChatbotDemo extends StatelessWidget {
     return MaterialApp(
       debugShowCheckedModeBanner: false,
       title: 'Ethoz Chat',
-      home: EthozChatbotScreen(
-        service: kDemoMode ? MockChatbotService() : null,
-      ),
+      home: kDemoMode
+          ? EthozChatbotScreen(service: MockChatbotService())
+          : const AuthGate(),
+    );
+  }
+}
+
+/// Layar login sampai pegawai masuk, layar chat sesudahnya. Kembali ke layar
+/// login saat pegawai keluar atau server menolak tokennya (kedaluwarsa).
+class AuthGate extends StatelessWidget {
+  const AuthGate({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: AuthSession.instance,
+      builder: (context, _) => AuthSession.instance.isSignedIn
+          ? const EthozChatbotScreen()
+          : const LoginScreen(),
     );
   }
 }

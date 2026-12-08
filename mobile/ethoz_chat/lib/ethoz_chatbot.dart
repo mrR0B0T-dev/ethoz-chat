@@ -22,6 +22,8 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:http/http.dart' as http;
 
+import 'auth.dart';
+
 // ── Konfigurasi ──────────────────────────────────────────────────
 class EthozChatConfig {
   // Base URL backend Laravel.
@@ -33,8 +35,15 @@ class EthozChatConfig {
   // menjangkau 127.0.0.1 milik komputer host — alamatnya harus 10.0.2.2.
   static const String _override = String.fromEnvironment('ETHOZ_BASE_URL');
 
+  // Build web yang disajikan backend yang sama (lihat Dockerfile):
+  //   flutter build web --dart-define=ETHOZ_SAME_ORIGIN=true
+  // Permintaan dikirim ke asal halaman itu sendiri: tanpa alamat tertanam
+  // dan tanpa CORS.
+  static const bool _sameOrigin = bool.fromEnvironment('ETHOZ_SAME_ORIGIN');
+
   static String get baseUrl {
     if (_override.isNotEmpty) return _override;
+    if (kIsWeb && _sameOrigin) return Uri.base.origin;
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
       return 'http://10.0.2.2:8000';
     }
@@ -45,22 +54,17 @@ class EthozChatConfig {
   static String get endpoint => '$api/chatbot/send';
   static String get streamEndpoint => '$api/chatbot/stream';
 
-  // Kembalikan token Sanctum milik pegawai yang sedang login di Ethoz.
+  // Token Sanctum milik pegawai yang sedang login (lihat auth.dart).
   //
-  // Utamakan --dart-define=ETHOZ_TOKEN=... agar token tidak ikut ter-commit:
+  // Untuk pengembangan lokal, token bisa diberikan langsung tanpa login:
   //   flutter run -d chrome --dart-define=ETHOZ_TOKEN=3|xxxxx
+  // Jangan dipakai untuk build yang dibagikan: nilai --dart-define ikut
+  // tertanam di dalam berkas aplikasi dan bisa dibaca siapa saja.
   static const String _tokenFromEnv = String.fromEnvironment('ETHOZ_TOKEN');
 
-  // PERINGATAN: token uji di bawah ini ada di dalam kode sumber (ikut ter-commit
-  // ke git). Ini hanya untuk pengembangan lokal — cabut token ini lewat
-  // `php artisan tinker` dan hapus barisnya sebelum rilis.
-  static const String _devFallbackToken =
-      '4|Fi5gl3AhPN25t1gLJs45938UHdiJriwVKBDsSEeE42c5a903';
-
   static Future<String?> authToken() async {
-    // TODO: sambungkan ke penyimpanan token login Ethoz Anda.
-    final token = _tokenFromEnv.isNotEmpty ? _tokenFromEnv : _devFallbackToken;
-    return token.isEmpty ? null : token;
+    if (_tokenFromEnv.isNotEmpty) return _tokenFromEnv;
+    return AuthSession.instance.token;
   }
 }
 
@@ -334,6 +338,7 @@ class ChatbotService {
       }
 
       if (res.statusCode == 401) {
+        AuthSession.instance.expire();
         throw const ChatbotException(
           'Sesi Anda telah berakhir. Silakan masuk kembali.',
           'HTTP 401 — token Sanctum tidak valid atau belum diisi.',
@@ -443,6 +448,7 @@ class ChatbotService {
     }
 
     if (res.statusCode == 401) {
+      AuthSession.instance.expire();
       throw const ChatbotException(
         'Sesi Anda telah berakhir. Silakan masuk kembali.',
         'HTTP 401 — token Sanctum tidak valid atau belum diisi.',
@@ -1065,6 +1071,15 @@ class _EthozChatbotScreenState extends State<EthozChatbotScreen> {
             tooltip: 'Percakapan baru',
             onTap: _isEmpty ? null : _newChat,
           ),
+          // Hanya untuk sesi login sungguhan; mode peraga tidak punya sesi.
+          if (AuthSession.instance.isSignedIn) ...[
+            const SizedBox(width: 4),
+            _headerAction(
+              icon: Icons.logout_rounded,
+              tooltip: 'Keluar',
+              onTap: AuthSession.instance.signOut,
+            ),
+          ],
         ],
       ),
     );

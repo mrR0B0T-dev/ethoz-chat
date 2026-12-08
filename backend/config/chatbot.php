@@ -31,6 +31,21 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Login pegawai (klien Flutter)
+    |--------------------------------------------------------------------------
+    |
+    | Umur token dari POST /api/login, dalam jam. Di klien web token disimpan
+    | di peramban, jadi umurnya dibatasi: token yang bocor tidak berlaku
+    | selamanya. Setelah kedaluwarsa, pegawai cukup login lagi.
+    |
+    */
+
+    'auth' => [
+        'token_ttl_hours' => (int) env('CHATBOT_TOKEN_TTL_HOURS', 12),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | Simulasi perhitungan
     |--------------------------------------------------------------------------
     |

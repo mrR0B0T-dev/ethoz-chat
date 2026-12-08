@@ -3,10 +3,14 @@
 use App\Http\Controllers\Auth\LoginController;
 use Illuminate\Support\Facades\Route;
 
-// Halaman depan langsung menuju konsol admin. Dibuat sebagai redirect, bukan
-// view() langsung: dengan redirect, middleware auth + gate 'manage-chatbot'
-// pada /admin/chatbot tetap berlaku, dan tamu diarahkan ke halaman login.
-Route::redirect('/', '/admin/chatbot');
+// Halaman depan: klien chat pegawai (Flutter web di /app/) bila build-nya ikut
+// terpasang — lihat Dockerfile. Tanpa build itu (mis. pengembangan lokal),
+// menuju konsol admin seperti sebelumnya. Dibuat sebagai redirect, bukan
+// view() langsung: middleware auth + gate 'manage-chatbot' pada /admin/chatbot
+// tetap berlaku, dan tamu diarahkan ke halaman login.
+Route::get('/', fn () => redirect(
+    is_file(public_path('app/index.html')) ? '/app/' : route('admin.chatbot')
+));
 
 // Login sesi — pengganti sementara agar backend mandiri ini bisa dipakai.
 // Di produksi, sesi datang dari autentikasi Ethoz yang sudah ada.

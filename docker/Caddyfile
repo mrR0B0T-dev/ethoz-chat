@@ -1,0 +1,26 @@
+# FrankenPHP untuk Ethoz Chat.
+#
+# HTTPS diputus Railway di depan; kontainer cukup melayani HTTP biasa di
+# $PORT. Sengaja tanpa `encode` (kompresi): kompresi menahan potongan jawaban
+# yang mengalir (SSE) sampai buffer-nya penuh, sehingga jawaban tidak lagi
+# muncul kata demi kata.
+{
+	frankenphp
+	auto_https off
+}
+
+:{$PORT:8080} {
+	root * /var/www/html/public
+
+	# Klien Flutter web pegawai.
+	redir /app /app/ 308
+	handle /app/* {
+		try_files {path} /app/index.html
+		file_server
+	}
+
+	# Selain itu: Laravel (konsol admin, API, health check /up).
+	handle {
+		php_server
+	}
+}

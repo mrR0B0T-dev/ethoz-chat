@@ -21,6 +21,7 @@ Pemisahan peran: pegawai memakai chat di aplikasi, admin/HC mengelola isi lewat 
 Lihat README di masing-masing folder. Ringkasnya:
 - **Mobile:** `flutter create`, salin isi `mobile/` ke `lib/`, `flutter pub add http`, `flutter run`.
 - **Backend:** ikuti `backend/IMPLEMENTATION.md`; salin `backend/.env.example` menjadi `.env` lalu isi `ANTHROPIC_API_KEY`.
+- **Online (Railway):** ikuti `DEPLOY-RAILWAY.md`. Satu layanan menyajikan backend, konsol admin, dan chat pegawai berbasis web (wajib login).
 
 ## Catatan
 
