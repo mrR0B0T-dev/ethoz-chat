@@ -60,67 +60,6 @@ return [
             'maks_jam_kerja' => (int) env('CHATBOT_LEMBUR_MAKS_KERJA', 3),
             'maks_jam_libur' => (int) env('CHATBOT_LEMBUR_MAKS_LIBUR', 8),
         ],
-
-        /*
-         | Pencarian untuk pertanyaan simulasi (App\Services\SimulationIntent).
-         |
-         | Model hanya bisa menghitung dari aturan yang ikut ditemukan. Pegawai
-         | bertanya "sisa cuti saya berapa?", sedangkan aturannya berbunyi
-         | "Jumlah Hari Cuti … Staff/Section Head: 15 Hari Kerja" — kata "sisa"
-         | yang langka justru mengangkat potongan lain, dan tabel hak cuti tidak
-         | ikut. Untuk pertanyaan yang jelas meminta salah satu dari lima
-         | simulasi, kosakata aturan dasarnya ditambahkan ke kueri pencarian.
-         |
-         | Terpicu hanya bila pertanyaan menyebut TOPIK simulasinya DAN memuat
-         | kata hitung — "bagaimana kalau lupa absen?" tetap pencarian biasa.
-         | Kosakatanya diambil dari dokumen sendiri; perbarui bila dokumennya
-         | diganti.
-         */
-        'pencarian' => [
-            // Tambahan atas retrieval.max_passages untuk pertanyaan simulasi:
-            // simulasi perjalanan dinas saja butuh ±7 potongan aturan sekaligus.
-            'potongan_tambahan' => (int) env('CHATBOT_SIMULASI_POTONGAN_TAMBAHAN', 2),
-
-            'kata_hitung' => [
-                'berapa', 'hitung', 'hitungkan', 'menghitung', 'simulasi', 'simulasikan',
-                'sisa', 'saldo', 'tinggal', 'jatah', 'dapat', 'dapet', 'kena', 'dipotong',
-                'potongan', 'potong', 'total', 'nominal', 'besaran',
-            ],
-            'jenis' => [
-                'cuti_tahunan' => [
-                    'topik' => ['cuti tahunan', 'sisa cuti', 'saldo cuti', 'jatah cuti', 'hak cuti',
-                        'cuti saya', 'cutiku', 'cuti aku', 'cuti bersama'],
-                    'kata' => 'jumlah hari cuti tahunan menurut level jabatan hari kerja cuti bersama',
-                ],
-                'cuti_besar' => [
-                    'topik' => ['cuti besar'],
-                    'kata' => 'cuti besar setiap periode 3 tahun tambahan hari cuti hari kerja setiap tahunnya',
-                ],
-                'lembur' => [
-                    'topik' => ['lembur'],
-                    'kata' => 'perhitungan upah lembur sejam gaji sebulan jam pertama',
-                ],
-                // Pedoman Presensi, Jenis Sanksi: "Rumus potongan gaji
-                // keterlambatan waktu kerja: { [ Tunjangan Transport / (22 - 2) ] …".
-                'potongan_absensi' => [
-                    'topik' => ['terlambat', 'telat', 'keterlambatan', 'mangkir', 'bolos', 'alpa', 'alfa',
-                        'tidak absen', 'lupa absen', 'absen pulang', 'absen datang', 'absen masuk',
-                        'pulang cepat', 'pulang lebih awal', 'pulang sebelum', 'tidak masuk'],
-                    'kata' => 'rumus potongan gaji keterlambatan waktu kerja tunjangan transport',
-                ],
-                // Pedoman Perjalanan Dinas: matriks fasilitas per jenis perjalanan,
-                // lalu tabel "Plafon biaya uang makan / uang saku / penginapan
-                // dalam negeri per wilayah" (Indonesia Barat/Tengah/Timur) dan
-                // biaya transportasi di lokasi tujuan.
-                'perjalanan_dinas' => [
-                    'topik' => ['perjalanan dinas', 'perdin', 'dinas luar', 'dinas ke', 'dinas di', 'sppd',
-                        'skpd', 'uang harian', 'uang saku', 'uang makan dinas', 'biaya dinas',
-                        'tunjangan dinas', 'detasering'],
-                    'kata' => 'plafon biaya uang makan uang saku penginapan transportasi rumah menuju moda '
-                        .'lokasi tujuan wilayah indonesia barat tengah timur',
-                ],
-            ],
-        ],
     ],
 
     'timezone' => env('CHATBOT_TIMEZONE', 'Asia/Jakarta'),
@@ -510,56 +449,6 @@ return [
     'pricing' => [
         'input_per_mtok' => (float) env('CHATBOT_PRICE_INPUT', 1.00),
         'output_per_mtok' => (float) env('CHATBOT_PRICE_OUTPUT', 5.00),
-    ],
-
-    /*
-    |--------------------------------------------------------------------------
-    | Atribusi biaya (buku besar pemakaian)
-    |--------------------------------------------------------------------------
-    |
-    | Setiap panggilan Anthropic tercatat di chatbot_usage_ledger dan
-    | diatribusikan ke tenant (unit kerja) saat panggilan terjadi — lihat
-    | App\Services\AnthropicClient dan dasbor /admin/chatbot/usage. Tarif dan
-    | kurs diatur di dasbor, bukan di sini: keduanya berversi.
-    |
-    */
-
-    'usage' => [
-        // Penerima email peringatan ambang anggaran, dipisah koma. Kosong =
-        // peringatan tetap tercatat dan tampil di dasbor, tanpa email.
-        'alert_recipients' => array_values(array_filter(array_map(
-            'trim',
-            explode(',', (string) env('CHATBOT_BUDGET_ALERT_EMAILS', '')),
-        ))),
-
-        // Model untuk panggilan penjawab tenant yang anggarannya habis dengan
-        // mode "downgrade". Harus model yang menerima permintaan penjawab apa
-        // adanya (tanpa parameter sampling, tanpa `thinking`).
-        'fallback_model' => env('CHATBOT_BUDGET_FALLBACK_MODEL', 'claude-haiku-5-5'),
-
-        // Pesan untuk pegawai bila anggaran unitnya habis dengan mode "block".
-        // Gayanya sama dengan kalimat penolakan baku, dan sapaan "Kamu" diganti
-        // mengikuti pengaturan sapaan di Konsol (Kamu | Anda).
-        'block_message' => env(
-            'CHATBOT_BUDGET_BLOCK_MESSAGE',
-            'Maaf, kuota Ethoz Chat untuk unit kerja Kamu bulan ini sudah habis, jadi pertanyaan ini '
-            .'belum bisa saya jawab sampai awal bulan depan. Silakan hubungi Tim Support HCMS untuk '
-            .'bantuan lebih lanjut.',
-        ),
-
-        // Email admin yang boleh membuka rincian biaya PER PEGAWAI (gate
-        // view-usage-per-user). Kosong = tidak ada yang boleh. Setiap akses
-        // tercatat di chatbot_usage_audit_log.
-        'per_user_viewers' => array_values(array_filter(array_map(
-            fn ($email) => mb_strtolower(trim($email)),
-            explode(',', (string) env('CHATBOT_USAGE_PER_USER_VIEWERS', '')),
-        ))),
-
-        // Selisih buku besar vs laporan Anthropic yang masih wajar (persen).
-        'reconcile_tolerance_pct' => (string) env('CHATBOT_RECONCILE_TOLERANCE', '5'),
-
-        // Jumlah pertanyaan termahal yang ditampilkan dasbor.
-        'top_turns' => (int) env('CHATBOT_USAGE_TOP_TURNS', 10),
     ],
 
     /*

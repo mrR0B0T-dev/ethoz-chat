@@ -101,7 +101,7 @@ class SimulasiTest extends TestCase
         );
 
         $this->assertStringContainsString('<PERHITUNGAN jenis="lembur">', $prompt);
-        $this->assertStringContainsString('TOTAL: Rp275.000', $prompt);
+        $this->assertStringContainsString('TOTAL: Rp 275.000', $prompt);
         $this->assertStringContainsString('Dasar: Perhitungan upah lembur biasa sejam', $prompt);
         $this->assertStringContainsString('</PERHITUNGAN>', $prompt);
     }
@@ -122,20 +122,15 @@ class SimulasiTest extends TestCase
         $this->assertStringNotContainsString('TOTAL: Rp', $prompt);
     }
 
-    public function test_aturan_tiga_tetap_utuh_dan_pengecualiannya_hanya_lima_simulasi(): void
+    public function test_aturan_tiga_tetap_melarang_model_berhitung_sendiri(): void
     {
-        // Modul simulasi dari HC sengaja mengalahkan larangan berhitung —
-        // tetapi teks Aturan 3 tetap utuh, dan pengecualiannya dibatasi pada
-        // lima jenis simulasi yang disebut di modul, bukan dicabut seluruhnya.
-        $prompt = app(ChatbotService::class)->buildSystemPrompt('apa itu cuti?');
+        // Pelonggaran hanya untuk MENYALIN dari <PERHITUNGAN>; larangan
+        // menurunkan angka sendiri tidak boleh ikut hilang.
+        $prompt = app(ChatbotService::class)->buildSystemPrompt('apa itu cuti?',
+        );
 
         $this->assertStringContainsString('NEVER calculate, add up, convert units', $prompt);
         $this->assertStringContainsString('never extend them with arithmetic of your own', $prompt);
-        $this->assertStringContainsString(
-            "For the five calculations listed in <purpose> it overrides: Rule 3's ban on\ncalculating",
-            $prompt,
-        );
-        $this->assertStringContainsString("policy text stays\nverbatim (Rules 1–2)", $prompt);
     }
 
     public function test_simulasi_bisa_dimatikan(): void

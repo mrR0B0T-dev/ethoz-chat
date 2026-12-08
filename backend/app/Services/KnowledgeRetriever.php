@@ -63,14 +63,9 @@ class KnowledgeRetriever
      *
      * Setiap jalur tetap melewati ChatbotKnowledge::ready() di dalam SQL.
      *
-     * $extraPassages menambah batas `max_passages` untuk giliran ini saja:
-     * simulasi perhitungan butuh beberapa potongan aturan sekaligus (matriks
-     * fasilitas, tiga tabel plafon, transportasi, pengurangan bila makan
-     * ditanggung). Anggaran karakter konteks tetap berlaku.
-     *
      * @return array{passages: list<array{id:string,title:string,page:?int,version:string,text:string}>, sources: list<string>, matched: bool}
      */
-    public function search(string $query, ?string $original = null, int $extraPassages = 0): array
+    public function search(string $query, ?string $original = null): array
     {
         $texts = [$query];
 
@@ -80,7 +75,7 @@ class KnowledgeRetriever
 
         $text = implode("\n", $texts);
         $rows = $this->candidatesFor($texts);
-        $found = $this->retrieve($text, $rows, $extraPassages);
+        $found = $this->retrieve($text, $rows);
 
         if ($found['matched']) {
             return $found;
@@ -91,7 +86,7 @@ class KnowledgeRetriever
         $seen = $rows->pluck('id')->flip();
         $titled = $this->titleMatches($query)->reject(fn ($row) => $seen->has($row->id));
 
-        return $titled->isEmpty() ? $found : $this->retrieve($text, $titled->values(), $extraPassages);
+        return $titled->isEmpty() ? $found : $this->retrieve($text, $titled->values());
     }
 
     /**
@@ -298,7 +293,7 @@ class KnowledgeRetriever
     /**
      * @return array{passages: list<array{id:string,title:string,page:?int,version:string,text:string}>, sources: list<string>, matched: bool}
      */
-    public function retrieve(string $question, Collection $allowed, int $extraPassages = 0): array
+    public function retrieve(string $question, Collection $allowed): array
     {
         $empty = ['passages' => [], 'sources' => [], 'matched' => false];
 
@@ -346,13 +341,13 @@ class KnowledgeRetriever
 
         usort($scored, fn ($a, $b) => $b['score'] <=> $a['score']);
 
-        return $this->assemble($scored, $extraPassages);
+        return $this->assemble($scored);
     }
 
     /** Susun potongan terbaik sampai batas anggaran, tetap urut per dokumen. */
-    protected function assemble(array $scored, int $extraPassages = 0): array
+    protected function assemble(array $scored): array
     {
-        $maxPassages = max(1, (int) config('chatbot.retrieval.max_passages')) + max(0, $extraPassages);
+        $maxPassages = max(1, (int) config('chatbot.retrieval.max_passages'));
         $budget = max(500, (int) config('chatbot.retrieval.context_char_budget'));
 
         // Buang potongan yang jauh lebih lemah daripada yang terbaik: kecocokan

@@ -54,19 +54,6 @@ return [
          | selalu gagal dan jatuh ke heuristik (tercatat sebagai warning di log).
          */
         'rewrite_model' => env('ANTHROPIC_REWRITE_MODEL', 'claude-haiku-5-5'),
-
-        /*
-         | Kunci Admin API (sk-ant-admin01-…) — HANYA untuk membaca laporan
-         | biaya organisasi (/v1/organizations/cost_report) saat rekonsiliasi.
-         | Bukan kunci Messages API dan tidak pernah dikirim ke klien. Kosong =
-         | rekonsiliasi otomatis mati; total faktur bisa diisi manual di dasbor.
-         */
-        'admin_key' => env('ANTHROPIC_ADMIN_KEY'),
-        'admin_base_url' => env('ANTHROPIC_ADMIN_BASE_URL', 'https://api.anthropic.com'),
-
-        // Bila organisasi Anthropic dipakai aplikasi lain juga, batasi
-        // rekonsiliasi ke workspace Ethoz Chat ("default" = Default Workspace).
-        'reconcile_workspace_id' => env('ANTHROPIC_RECONCILE_WORKSPACE_ID'),
     ],
 
 ];

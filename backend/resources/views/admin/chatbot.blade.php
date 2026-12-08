@@ -27,7 +27,6 @@
         <nav class="seg">
             <a href="{{ route('admin.chatbot') }}" class="on" aria-current="page">Konsol</a>
             <a href="{{ route('admin.chatbot.monitor') }}">Pemantauan</a>
-            <a href="{{ route('admin.usage.index') }}">Biaya</a>
         </nav>
 
         <div class="bar-actions">

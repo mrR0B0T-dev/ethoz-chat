@@ -335,7 +335,7 @@ class ChatbotService {
 
       if (res.statusCode == 401) {
         throw const ChatbotException(
-          'Sesi kamu telah berakhir. Silakan masuk kembali.',
+          'Sesi Anda telah berakhir. Silakan masuk kembali.',
           'HTTP 401 — token Sanctum tidak valid atau belum diisi.',
         );
       }
@@ -444,7 +444,7 @@ class ChatbotService {
 
     if (res.statusCode == 401) {
       throw const ChatbotException(
-        'Sesi kamu telah berakhir. Silakan masuk kembali.',
+        'Sesi Anda telah berakhir. Silakan masuk kembali.',
         'HTTP 401 — token Sanctum tidak valid atau belum diisi.',
       );
     }
@@ -583,9 +583,7 @@ class Ez {
   // tidak lagi tercecer sebagai angka lepas di tengah widget.
   static const field = Color(0xFFFBFCFE); // sama dengan --field di app.css
   static const shadowNavy = Color(0x330A2A55); // navy 20% — bayangan header
-  static const shadowNavySoft = Color(
-    0x0F0A2A55,
-  ); // navy 6% — bayangan gelembung
+  static const shadowNavySoft = Color(0x0F0A2A55); // navy 6% — bayangan gelembung
   static const shadowGold = Color(0x59E9B41C); // goldDeep 35% — tombol kirim
 
   // Galat — hanya untuk catatan jawaban yang terputus. Kontras ±6.5:1 di
@@ -697,7 +695,7 @@ class _EthozChatbotScreenState extends State<EthozChatbotScreen> {
 
   static const _chips = [
     'Berapa hak cuti tahunan?',
-    'Cara ajukan izin sakit',
+    'Cara ajukan izin sakit?',
     'Bagaimana kalau lupa absen?',
     'Jobdesc posisi jabatan saya',
   ];
@@ -999,11 +997,13 @@ class _EthozChatbotScreenState extends State<EthozChatbotScreen> {
           end: Alignment.bottomRight,
           colors: [Ez.navy, Ez.blue, Ez.azure],
         ),
-        borderRadius: BorderRadius.vertical(
-          bottom: Radius.circular(EzRadius.sheet),
-        ),
+        borderRadius: BorderRadius.vertical(bottom: Radius.circular(EzRadius.sheet)),
         boxShadow: [
-          BoxShadow(color: Ez.shadowNavy, blurRadius: 18, offset: Offset(0, 6)),
+          BoxShadow(
+            color: Ez.shadowNavy,
+            blurRadius: 18,
+            offset: Offset(0, 6),
+          ),
         ],
       ),
       child: Row(
@@ -1203,12 +1203,8 @@ class _EthozChatbotScreenState extends State<EthozChatbotScreen> {
                 borderRadius: BorderRadius.only(
                   topLeft: const Radius.circular(EzRadius.bubble),
                   topRight: const Radius.circular(EzRadius.bubble),
-                  bottomLeft: Radius.circular(
-                    bot ? EzRadius.bubbleTail : EzRadius.bubble,
-                  ),
-                  bottomRight: Radius.circular(
-                    bot ? EzRadius.bubble : EzRadius.bubbleTail,
-                  ),
+                  bottomLeft: Radius.circular(bot ? EzRadius.bubbleTail : EzRadius.bubble),
+                  bottomRight: Radius.circular(bot ? EzRadius.bubble : EzRadius.bubbleTail),
                 ),
                 boxShadow: bot
                     ? const [
@@ -1508,7 +1504,7 @@ class _EthozChatbotScreenState extends State<EthozChatbotScreen> {
               decoration: InputDecoration(
                 hintText: _busy
                     ? 'Menunggu jawaban…'
-                    : 'Tulis pertanyaan Kamu…',
+                    : 'Tulis pertanyaan Anda…',
                 hintStyle: const TextStyle(color: Ez.muted, fontSize: 14),
                 filled: true,
                 fillColor: Ez.field,
@@ -1603,9 +1599,7 @@ class _HistorySheet extends StatelessWidget {
       ),
       decoration: const BoxDecoration(
         color: Colors.white,
-        borderRadius: BorderRadius.vertical(
-          top: Radius.circular(EzRadius.sheet),
-        ),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(EzRadius.sheet)),
       ),
       padding: const EdgeInsets.fromLTRB(18, 12, 18, 22),
       child: Column(

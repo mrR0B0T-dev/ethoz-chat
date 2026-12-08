@@ -1,4 +1,3 @@
-
 <?php
 
 use App\Models\ChatbotKnowledge;
